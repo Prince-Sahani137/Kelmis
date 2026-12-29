@@ -2246,3 +2246,34 @@ body.resizing iframe { pointer-events: none; }
 .keys .provider-card { background: none; border: 0; padding: 6px 22px 14px; }
 .playerbar { display: flex; justify-content: center; padding: 3px 12px; border-top: 1px solid var(--border-soft); }
 .playerbar > * { border: 0; background: none; }
+
+/* player was getting chopped off: page takes what's left, footer keeps its seat */
+.main-area > .page, .main-area > [class$="-layout"] { flex: 1 1 0; height: auto; min-height: 0; }
+.playerbar { flex: 0 0 auto; }
+
+/* collapse modes */
+.nav-item { white-space: nowrap; }
+.rail .app-shell { grid-template-columns: 44px minmax(0, 1fr) !important; }
+.rail .sidebar :is(.nav-item span, .nav-section-label, .brand > div, .sidebar-footer) { display: none; }
+.rail .sidebar .nav-item { justify-content: center; }
+.nopanel :is(.chat-layout, .agents-grid, .memory-layout) { grid-template-columns: minmax(0, 1fr) !important; }
+.nopanel .editor-layout { grid-template-columns: minmax(0, 1fr) 38% !important; }
+.nopanel .git-layout { grid-template-columns: minmax(0, 1fr) 340px !important; }
+.nopanel :is(.chat-layout, .agents-grid, .memory-layout, .editor-layout, .git-layout) > :first-child { display: none; }
+
+/* calmer shell: quiet sidebar, one centered reading column */
+.nav-section-label { font-size: 0; padding: 0; height: 10px; }
+.brand-sub { display: none; }
+.sidebar, .chat-sidebar { background: var(--bg-soft); }
+.chat-sidebar-head .btn { background: none; border: 0; color: var(--text); justify-content: flex-start; }
+.chat-sidebar-head .btn:hover { background: var(--panel-2); }
+.conv-item { border: 0; padding: 5px 8px; }
+.conv-meta { display: none; }
+.conv-item .conv-title { font-weight: 400; }
+.chat-messages > *, .chat-composer-wrap > * { width: 100%; max-width: 720px; margin-inline: auto; }
+.chat-composer-wrap { background: none; border: 0; }
+.chat-composer { border-radius: 16px; box-shadow: none; }
+.msg-avatar, .msg.assistant .msg-meta > :first-child, .msg:not(.assistant) .msg-meta { display: none; }
+.msg { display: block; }
+.msg-content { background: none; border: 0; padding: 0; }
+.msg:not(.assistant) .msg-content { width: fit-content; max-width: 80%; margin-left: auto; background: var(--panel-2); border-radius: 14px; padding: 7px 12px; }

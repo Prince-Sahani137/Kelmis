@@ -58,6 +58,7 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
               type="button"
               className={`nav-item ${page === item.id ? "active" : ""}`}
               onClick={() => onNavigate(item.id)}
+              title={item.label}
             >
               <Icon size={16} />
               <span>{item.label}</span>

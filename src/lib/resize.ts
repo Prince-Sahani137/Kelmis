@@ -1,4 +1,6 @@
 // drag the line between two panels, any of these grids. no extra markup needed
+import { setPanel } from "./panels";
+
 const GRIDS = ".app-shell, .agents-grid, .git-layout, .editor-layout, .chat-layout, .memory-layout, .music-layout";
 
 function edgeAt(e: PointerEvent) {
@@ -29,6 +31,12 @@ export function enableResize() {
     }
     const { cols, i, grid, start } = drag;
     const pair = cols[i] + cols[i + 1];
+    // yank a side panel far enough left and it just dips
+    if (i === 0 && cols[0] + e.clientX - start < 90 && !grid.matches(".music-layout")) {
+      drag = null;
+      document.body.classList.remove("resizing");
+      return setPanel(grid.matches(".app-shell") ? "rail" : "nopanel", true);
+    }
     const left = Math.min(Math.max(cols[i] + e.clientX - start, 120), pair - 120);
     const next = [...cols];
     next[i] = left;
