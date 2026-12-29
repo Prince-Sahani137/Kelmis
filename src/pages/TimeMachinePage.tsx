@@ -5,7 +5,6 @@ import {
   Clock,
   FileDiff,
   Loader2,
-  Plus,
   RefreshCw,
   RotateCcw,
   Trash2,

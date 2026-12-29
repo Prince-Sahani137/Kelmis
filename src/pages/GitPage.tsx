@@ -27,6 +27,7 @@ import {
 import { useApp } from "../lib/ctx";
 import { useModelSelection } from "../lib/useModelSelection";
 import { formatCommitDate, shortSha } from "../lib/format";
+import { GitActions } from "../components/GitActions";
 import { DiffView } from "../components/DiffView";
 import { Markdown } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
@@ -93,8 +94,9 @@ export function GitPage() {
           setDetail(null);
           return;
         }
-        const [log, working] = await Promise.all([api.gitLog(projectId, 100), api.gitWorkingDiff(projectId)]);
+        const log = await api.gitLog(projectId, 100);
         setCommits(log);
+        const working = await api.gitWorkingDiff(projectId);
         setWorkingFiles(working);
         setSelected((prev) => {
           if (keepSelection && prev) {
@@ -288,8 +290,17 @@ export function GitPage() {
               <RefreshCw size={14} className={loading ? "spin" : ""} />
             </button>
           </div>
+          {info?.is_repo && (
+            <GitActions
+              projectId={app.activeProject.id}
+              branch={info.branch}
+              changed={workingFiles.map((f) => f.new_path || f.old_path)}
+              onDone={() => loadAll(false)}
+            />
+          )}
           <div className="git-col-body">
             {loading && commits.length === 0 && <div className="small muted" style={{ padding: 14 }}>Loading…</div>}
+            {error && !info?.is_repo && <div className="banner error" style={{ margin: 12 }}>{error}</div>}
             {info && !info.is_repo && (
               <div className="small muted" style={{ padding: 14 }}>
                 This workspace is not a git repository. Run <span className="mono">git init</span> in it to see history here.
@@ -305,7 +316,7 @@ export function GitPage() {
                   <div className="ci-subject">Working changes</div>
                   <div className="ci-meta">
                     {workingFiles.length > 0
-                      ? `${workingFiles.length} file${workingFiles.length === 1 ? "" : "s"} modified`
+                      ? `${workingFiles.length} file${workingFiles.length === 1 ? "" : "s"} changed`
                       : "Clean working tree"}
                   </div>
                 </button>

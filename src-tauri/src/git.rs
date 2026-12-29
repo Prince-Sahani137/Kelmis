@@ -189,9 +189,6 @@ pub fn parse_unified_diff(text: &str) -> Vec<DiffFile> {
                 hunk = Some(DiffHunk { header: line.to_string(), old_start, old_count, new_start, new_count, lines: Vec::new() });
                 continue;
             }
-            if line.starts_with("diff --git ") {
-                unreachable!();
-            }
             let h = hunk.as_mut().unwrap();
             if let Some(rest) = line.strip_prefix('+') {
                 h.lines.push(DiffLine { kind: DiffLineType::Added, text: rest.to_string(), old_line: None, new_line: Some(new_line) });
@@ -308,6 +305,8 @@ impl GitService {
             .arg("-c")
             .arg("core.quotepath=false")
             .args(args)
+            // Fail with an error instead of waiting forever for a password.
+            .env("GIT_TERMINAL_PROMPT", "0")
             .output()
             .map_err(|e| format!("Could not run git: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -365,12 +364,105 @@ impl GitService {
         if !self.is_repo() {
             return Err("This workspace is not a git repository.".into());
         }
-        // Uncommitted changes to tracked files. Untracked files are not included — git diff doesn't show them either.
         let patch = match self.git(&["diff", "--no-color", "--no-ext-diff", "HEAD"]) {
             Ok(p) => p,
             Err(_) => self.git(&["diff", "--no-color", "--no-ext-diff", "--cached"]).unwrap_or_default(),
         };
-        Ok(parse_unified_diff(&patch))
+        let mut files = parse_unified_diff(&patch);
+        // New files are listed by name only, so an untracked secret is never sent to an AI review.
+        let untracked = self.git(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/"])?;
+        for path in untracked.split('\0').filter(|p| !p.is_empty()) {
+            files.push(DiffFile { old_path: path.into(), new_path: path.into(), status: "untracked".into(), binary: false, hunks: vec![], additions: 0, deletions: 0 });
+        }
+        Ok(files)
+    }
+
+    /// Local branches, plus remote branches that have no local copy yet.
+    pub fn branches(&self) -> Result<Vec<String>, String> {
+        let raw = self.git(&["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])?;
+        let mut names: Vec<String> = raw
+            .lines()
+            .filter_map(|r| r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")?.split_once('/').map(|(_, b)| b)))
+            .filter(|b| *b != "HEAD")
+            .map(String::from)
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    pub fn action(&self, action: &str, arg: &str) -> Result<String, String> {
+        let arg = arg.trim();
+        match action {
+            "pull" => self.git(&["pull", "--ff-only"]),
+            "switch" | "create" => {
+                // A leading dash would be read by git as an option.
+                if arg.is_empty() || arg.starts_with('-') {
+                    return Err("Enter a valid branch name.".into());
+                }
+                if action == "create" {
+                    self.git(&["switch", "-c", arg])
+                } else {
+                    self.git(&["switch", arg])
+                }
+            }
+            "commit_push" => self.commit_and_push(arg),
+            _ => Err("Unknown git action.".into()),
+        }
+    }
+
+    fn commit_and_push(&self, message: &str) -> Result<String, String> {
+        if self.current_branch() == "HEAD" {
+            return Err("You are on a detached HEAD. Create a branch first.".into());
+        }
+        let mut committed = false;
+        if !self.git(&["status", "--porcelain"])?.is_empty() {
+            if message.is_empty() {
+                return Err("Write a commit message first.".into());
+            }
+            self.git(&["add", "-A"])?;
+            self.git(&["commit", "-m", message])?;
+            committed = true;
+        }
+        let pushed = if self.git(&["rev-parse", "--abbrev-ref", "@{u}"]).is_ok() {
+            self.git(&["push"])
+        } else {
+            let remotes = self.git(&["remote"])?;
+            let remote = remotes.lines().find(|r| *r == "origin").or_else(|| remotes.lines().next());
+            match remote {
+                Some(remote) => self.git(&["push", "-u", remote, "HEAD"]),
+                None => Err("No remote is configured.".into()),
+            }
+        };
+        match pushed {
+            Ok(_) => Ok(if committed { "Committed and pushed." } else { "Pushed." }.into()),
+            Err(e) if committed => Err(format!("Committed, but the push failed: {e}")),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn stage_file(&self, file_path: &str) -> Result<(), String> {
+        self.git(&["update-index", "--add", "--chmod=+x", file_path])?;
+        self.git(&["update-index", "--refresh"])?;
+        Ok(())
+    }
+
+    pub fn unstage_file(&self, file_path: &str) -> Result<(), String> {
+        self.git(&["reset", "HEAD", "--", file_path])?;
+        Ok(())
+    }
+
+    pub fn discard_file(&self, file_path: &str) -> Result<(), String> {
+        // Remove the file from the index and restore from HEAD
+        let _ = self.git(&["rm", "--cached", file_path])?;
+        self.git(&["checkout", "--", file_path])?;
+        Ok(())
+    }
+
+    pub fn reset_hard(&self) -> Result<(), String> {
+        // Stage all changes then reset hard
+        let _ = self.git(&["reset", "--hard", "HEAD"])?;
+        Ok(())
     }
 }
 
@@ -493,6 +585,18 @@ Binary files /dev/null and b/logo.png differ
         let working = svc.working_diff().unwrap();
         assert_eq!(working.len(), 1);
         assert_eq!(working[0].additions, 1);
+
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+        assert!(svc.working_diff().unwrap().iter().any(|f| f.status == "untracked"));
+
+        let start = svc.current_branch();
+        svc.action("create", "feature/x").unwrap();
+        assert_eq!(svc.current_branch(), "feature/x");
+        assert!(svc.branches().unwrap().contains(&start));
+        assert!(svc.action("switch", "--force").is_err());
+        // No remote here: the commit must survive and the error must say so.
+        assert!(svc.action("commit_push", "Add new").unwrap_err().starts_with("Committed"));
+        assert_eq!(svc.log(10).unwrap().len(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

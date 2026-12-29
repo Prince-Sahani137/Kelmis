@@ -832,6 +832,10 @@ export const api = {
   gitReviewContext: (projectId: string, sha: string, filePath?: string | null, hunkIndex?: number | null) =>
     invoke<string>("git_review_context", { projectId, sha, filePath, hunkIndex }),
 
+  gitBranches: (projectId: string) => invoke<string[]>("git_branches", { projectId }),
+  gitAction: (projectId: string, action: "commit_push" | "pull" | "switch" | "create", arg = "") =>
+    invoke<string>("git_action", { projectId, action, arg }),
+
   // Editor & preview
   listWorkspaceFiles: (projectId: string) => invoke<string[]>("list_workspace_files_cmd", { projectId }),
   readWorkspaceFile: (projectId: string, relative: string) =>

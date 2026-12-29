@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { MessageSquare, Plus, Send, Square, Trash2, User } from "lucide-react";
+import { Plus, Send, Square, Trash2, User } from "lucide-react";
 import {
   api,
   errorMessage,

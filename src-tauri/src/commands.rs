@@ -554,3 +554,33 @@ pub async fn add_stdio_mcp(state: S<'_>, input: CustomStdioInput) -> R<McpServer
     let info = connect_server(&state, server).await;
     Ok(info)
 }
+
+use crate::git::GitService;
+
+#[tauri::command]
+pub fn git_stage(state: State<'_, AppState>, project_id: String, file_path: String) -> Result<(), String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    svc.stage_file(&file_path)
+}
+
+#[tauri::command]
+pub fn git_unstage(state: State<'_, AppState>, project_id: String, file_path: String) -> Result<(), String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    svc.unstage_file(&file_path)
+}
+
+#[tauri::command]
+pub fn git_discard(state: State<'_, AppState>, project_id: String, file_path: String) -> Result<(), String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    svc.discard_file(&file_path)
+}
+
+#[tauri::command]
+pub fn git_reset_hard(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    svc.reset_hard()
+}

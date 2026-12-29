@@ -16,7 +16,6 @@ import {
   Square,
   SquareTerminal,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   api,
@@ -210,7 +209,6 @@ export function AgentsPage() {
   const [showWorktrees, setShowWorktrees] = useState(false);
   const outputsRef = useRef(outputs);
   outputsRef.current = outputs;
-  const activeOutputTimer = useRef<number | null>(null);
 
   const fail = useCallback((e: unknown) => setError(errorMessage(e)), []);
 
