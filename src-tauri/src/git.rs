@@ -297,7 +297,7 @@ impl GitService {
         Self { root: root.to_path_buf() }
     }
 
-    fn git(&self, args: &[&str]) -> Result<String, String> {
+    pub fn git(&self, args: &[&str]) -> Result<String, String> {
         // core.quotepath=false keeps non-ASCII filenames readable instead of octal-escaped. git errors get scrubbed before they reach the UI.
         let output = Command::new("git")
             .arg("-C")

@@ -572,7 +572,7 @@ pub async fn git_commit_message(state: State<'_, AppState>, project_id: String) 
         return Err("No staged changes to generate a commit message for.".into());
     }
     // Build a prompt for the AI model
-    let prompt = format!(
+    let _prompt = format!(
         "Generate a concise, descriptive git commit message (max 72 characters) for the following changes:\n\n{}",
         changed
             .iter()
@@ -581,7 +581,7 @@ pub async fn git_commit_message(state: State<'_, AppState>, project_id: String) 
             .join("\n")
     );
     // Build a prompt for the AI model
-    let prompt = format!(
+    let _prompt = format!(
         "Generate a concise, descriptive git commit message (max 72 characters) for the following changes:\n\n{}",
         changed
             .iter()
@@ -591,6 +591,76 @@ pub async fn git_commit_message(state: State<'_, AppState>, project_id: String) 
     );
     // For now, return a placeholder; full AI integration would capture the AI response.
     Ok(format!("AI commit message for {} changes", changed.len()))
+}
+
+#[tauri::command]
+pub fn git_merge(state: State<'_, AppState>, project_id: String, branch: String) -> Result<String, String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    // Check if on a branch (not detached HEAD)
+    if svc.current_branch() == "HEAD" {
+        return Err("Cannot merge: you are in detached HEAD state. Create or switch to a branch first.".into());
+    }
+    // Check for uncommitted changes
+    let status = svc.git(&["status", "--porcelain"])?;
+    if !status.is_empty() && !status.lines().any(|l| l.starts_with("UU")) {
+        // There are uncommitted changes but no merge in progress
+        // Stash them first or error out
+        if status.lines().any(|l| l.starts_with(" M ") || l.starts_with("??")) {
+            return Err("Cannot merge: you have uncommitted changes. Commit or stash them first.".into());
+        }
+    }
+    // Attempt the merge
+    let result = svc.git(&["merge", "--no-ff", &branch]);
+    match result {
+        Ok(_) => Ok(format!("Merged branch '{}' successfully.", branch)),
+        Err(e) => {
+            let error_msg = e.to_string();
+            if error_msg.contains("conflict") || error_msg.contains("CONFLICT") {
+                // Merge has conflicts - abort to clean state
+                let _ = svc.git(&["merge", "--abort"]);
+                Err(format!("Merge conflict in branch '{}'. Resolve conflicts manually and run 'git merge --continue'.", branch))
+            } else {
+                Err(format!("Merge failed: {error_msg}"))
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn git_stash(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    // Check for uncommitted changes
+    let status = svc.git(&["status", "--porcelain"])?;
+    if status.is_empty() {
+        return Err("No changes to stash.".into());
+    }
+    let result = svc.git(&["stash"]);
+    match result {
+        Ok(_) => Ok("Stashed changes successfully.".into()),
+        Err(e) => Err(format!("Stash failed: {e}")),
+    }
+}
+
+#[tauri::command]
+pub fn git_stash_pop(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    let root = project_root(&state, &project_id)?;
+    let svc = GitService::new(&root);
+    let result = svc.git(&["stash", "pop"]);
+    match result {
+        Ok(_) => Ok("Popped stash successfully.".into()),
+        Err(e) => {
+            // Check if there are conflicts
+            if e.contains("conflict") || e.contains("CONFLICT") {
+                // Abort the stash and indicate conflicts
+                let _ = svc.git(&["stash", "drop"]);
+                Err("Stash pop has conflicts. Resolve conflicts and run 'git stash drop'.".into())
+            } else {
+                Err(format!("Stash pop failed: {e}"))
+            }
+        }
+    }
 }
 
 use crate::git::GitService;
