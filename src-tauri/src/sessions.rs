@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -247,6 +247,15 @@ fn set_state(app: Option<&AppHandle>, db: &Database, id: &str, state: &str, exit
     });
     let session = get_session(db, id);
     if let Some(s) = &session {
+        if ended.is_some() {
+            crate::skills::sync_execution_status(db, id, state);
+            crate::telemetry::record_metric(db, "agent_session_ended", 1.0, "count", "sessions", "counter", "", &s.runtime, &s.id, &s.project_id);
+            if let Some(started) = s.started {
+                if let Some(end) = s.ended {
+                    crate::telemetry::record_metric(db, "agent_session_duration_ms", end.saturating_sub(started) as f64, "ms", "sessions", "histogram", "", &s.runtime, &s.id, &s.project_id);
+                }
+            }
+        }
         events::emit(app, db, "agent.status", &s.project_id, &s.id, json!({"state": state, "exit_code": exit_code}));
     }
     session
@@ -319,10 +328,10 @@ fn emit_agent_event(app: Option<&AppHandle>, db: &Database, session: &AgentSessi
 /// Marks sessions that were mid-flight when the app last closed as `disconnected` (processes do not survive).
 pub fn recover_on_startup(db: &Database) -> usize {
     db.query(|conn| {
-        Ok(conn.execute(
+        conn.execute(
             "UPDATE agent_sessions SET state = 'disconnected', ended = ?, last_active = ? WHERE state IN ('starting', 'running', 'idle', 'waiting_approval', 'blocked', 'stopping')",
             params![now_ms(), now_ms()],
-        )?)
+        )
     })
     .unwrap_or(0)
 }
@@ -347,11 +356,8 @@ pub fn start_session_with_executable(
     let args = build_session_args(runtime, &request.model, &request.permission_profile, &request.mcp_access)?;
     let profile = if request.permission_profile.trim().is_empty() { "standard" } else { request.permission_profile.trim() };
     let mcp_access = if request.mcp_access.trim().is_empty() { "inherit" } else { request.mcp_access.trim() };
-    let working_dir = if request.worktree_id.trim().is_empty() {
-        workspace.clone()
-    } else {
-        workspace.clone()
-    };
+    // worktree sessions point workspace at the worktree checkout, so this is always the session cwd.
+    let working_dir = workspace.clone();
     if !working_dir.is_dir() {
         return Err("Session working directory does not exist.".into());
     }
@@ -573,7 +579,6 @@ pub fn resume_session(
     if next_prompt.is_empty() {
         return Err("No prompt stored for this session; provide one to resume.".into());
     }
-    let args = build_session_args(runtime, &old.model, &old.permission_profile, &old.mcp_access)?;
     let id_new = uuid::Uuid::new_v4().to_string();
     // Keep the old record untouched and create a linked successor session; nothing pretends the old pid is alive.
     db.query(|conn| {
@@ -655,10 +660,6 @@ pub fn set_session_state(app: Option<&AppHandle>, db: &Database, id: &str, state
 
 pub fn session_events(db: &Database, session_id: &str, since: i64, limit: i64) -> Vec<events::AppEvent> {
     events::list_since(db, since, None, Some(session_id), limit)
-}
-
-pub fn session_workspace(workspace: &Path) -> String {
-    workspace.to_string_lossy().to_string()
 }
 
 #[cfg(test)]

@@ -194,7 +194,7 @@ pub trait SecretStore: Send + Sync {
 pub struct KeyringStore;
 
 fn env_name(key: &str) -> String {
-    let mut out = String::from("NIVORA_");
+    let mut out = String::from("KELMIS_");
     for ch in key.chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_uppercase());
@@ -207,7 +207,7 @@ fn env_name(key: &str) -> String {
 
 impl KeyringStore {
     fn entry(key: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("dev.nivora.desktop", key).map_err(|e| format!("Secret Service unavailable: {e}"))
+        keyring::Entry::new("dev.kelmis.desktop", key).map_err(|e| format!("Secret Service unavailable: {e}"))
     }
 }
 
@@ -226,10 +226,30 @@ impl SecretStore for KeyringStore {
                 return Ok(Some(v));
             }
         }
+        // Legacy KELMIS_* variables were previously Nivora; keep honouring them on the same machine.
+        let legacy_env = env_name(key).replacen("KELMIS_", "NIVORA_", 1);
+        if let Ok(v) = std::env::var(legacy_env) {
+            if !v.trim().is_empty() {
+                return Ok(Some(v));
+            }
+        }
         let entry = Self::entry(key)?;
         match entry.get_password() {
             Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring::Error::NoEntry) => {
+                // Secrets saved before the rename live under the old service name; migrate on read.
+                let Ok(old) = keyring::Entry::new("dev.nivora.desktop", key) else {
+                    return Ok(None);
+                };
+                match old.get_password() {
+                    Ok(v) => {
+                        let _ = entry.set_password(&v);
+                        Ok(Some(v))
+                    }
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(e) => Err(format!("Could not read from the system keyring (Secret Service): {e}")),
+                }
+            }
             Err(e) => Err(format!("Could not read from the system keyring (Secret Service): {e}")),
         }
     }

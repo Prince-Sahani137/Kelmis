@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "NIVORA",
+        "title": "Kelmis",
         "width": 1440,
         "height": 900,
         "minWidth": 1080,
@@ -38,7 +38,7 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "AI-native developer workspace",
-    "longDescription": "NIVORA brings multi-model chat, coding agents, git history with AI review, a code editor with live preview, an MCP marketplace, an Obsidian-style memory graph and a mini music player into one native Linux desktop app.",
+    "longDescription": "Kelmis brings multi-model chat, coding agents, git history with AI review, a code editor with live preview, an MCP marketplace, an Obsidian-style memory graph and a mini music player into one native Linux desktop app.",
     "linux": {
       "deb": {
         "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]

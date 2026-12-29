@@ -93,7 +93,7 @@ export function WorkspacePicker() {
               <button
                 type="button"
                 className="btn ghost icon sm"
-                title="Remove from Nivora (does not delete files)"
+                title="Remove from Kelmis (does not delete files)"
                 onClick={() => void remove(p.id, p.name)}
                 style={{ marginRight: 4 }}
               >

@@ -9,9 +9,11 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  ScrollText,
   Server,
   Settings2,
   Store,
+  Terminal,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -19,6 +21,7 @@ import {
   api,
   errorMessage,
   type McpApplyResult,
+  type McpAuditEntry,
   type McpCurated,
   type McpServerInfo,
   type McpTool,
@@ -27,7 +30,7 @@ import { useApp } from "../lib/ctx";
 import { prettyJson } from "../lib/format";
 import { Modal } from "../components/Modal";
 
-type Tab = "marketplace" | "installed" | "custom";
+type Tab = "marketplace" | "installed" | "custom" | "audit";
 
 function authLabel(auth: string): string {
   if (auth === "required") return "Token required";
@@ -66,6 +69,9 @@ export function McpPage() {
   const [callingTool, setCallingTool] = useState<string | null>(null);
   const [custom, setCustom] = useState({ name: "", url: "", description: "", token: "" });
   const [addingCustom, setAddingCustom] = useState(false);
+  const [customMode, setCustomMode] = useState<"http" | "stdio">("http");
+  const [stdio, setStdio] = useState({ name: "", command: "", args: "", env: "", description: "" });
+  const [audit, setAudit] = useState<McpAuditEntry[]>([]);
   const [applying, setApplying] = useState(false);
   const [applyResult, setApplyResult] = useState<McpApplyResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +79,14 @@ export function McpPage() {
   const refreshServers = useCallback(async () => {
     try {
       setServers(await api.listMcpServers());
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+
+  const refreshAudit = useCallback(async () => {
+    try {
+      setAudit(await api.mcpAudit(null, 200));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -88,6 +102,10 @@ export function McpPage() {
       }
     })();
   }, [refreshServers]);
+
+  useEffect(() => {
+    if (tab === "audit") void refreshAudit();
+  }, [tab, refreshAudit]);
 
   const installedById = useMemo(() => new Map(servers.map((s) => [s.server.id, s])), [servers]);
 
@@ -217,6 +235,50 @@ export function McpPage() {
     }
   };
 
+  const addStdio = async () => {
+    if (!stdio.name.trim() || !stdio.command.trim()) {
+      setError("Name and command are required.");
+      return;
+    }
+    setAddingCustom(true);
+    setError(null);
+    try {
+      const args = stdio.args.trim() ? stdio.args.trim().split(/\s+/) : [];
+      const env: Record<string, string> = {};
+      for (const line of stdio.env.split("\n")) {
+        const idx = line.indexOf("=");
+        if (idx > 0) env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+      }
+      const info = await api.addStdioMcp({
+        name: stdio.name.trim(),
+        command: stdio.command.trim(),
+        args,
+        env,
+        description: stdio.description.trim() || undefined,
+      });
+      upsertServer(info);
+      setStdio({ name: "", command: "", args: "", env: "", description: "" });
+      if (info.server.status === "connected") app.toast(`${info.server.name} connected — ${info.tools.length} tools`, "success");
+      else if (info.server.status.startsWith("error")) app.toast(info.server.status, "error");
+      setTab("installed");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setAddingCustom(false);
+    }
+  };
+
+  const toggleToolPermission = async (serverId: string, tool: McpTool) => {
+    try {
+      const next = !tool.allowed;
+      await api.setMcpToolPermission(serverId, tool.name, "application", null, next, false);
+      app.toast(`${tool.name} ${next ? "allowed" : "disabled"}`, "info");
+      await refreshServers();
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+  };
+
   const callTool = async (serverId: string, tool: McpTool) => {
     const key = `${serverId}:${tool.name}`;
     const raw = toolArgs[key] ?? "{}";
@@ -225,7 +287,16 @@ export function McpPage() {
       const result = await api.callMcpTool(serverId, tool.name, raw);
       setToolResult((prev) => ({ ...prev, [key]: { ok: true, text: result } }));
     } catch (e) {
-      setToolResult((prev) => ({ ...prev, [key]: { ok: false, text: errorMessage(e) } }));
+      const msg = errorMessage(e);
+      setToolResult((prev) => ({
+        ...prev,
+        [key]: {
+          ok: false,
+          text: msg.startsWith("APPROVAL_REQUIRED:")
+            ? "This tool needs your approval first. Approve it in the approval dialog, then call the tool again."
+            : msg,
+        },
+      }));
     } finally {
       setCallingTool(null);
     }
@@ -251,8 +322,8 @@ export function McpPage() {
         <div>
           <h1>MCP marketplace</h1>
           <p>
-            One-tap remote MCP servers over Streamable HTTP. Tokens are stored in the system keyring, never in the
-            database. No local server processes are launched.
+            One-tap remote MCP servers over Streamable HTTP, plus custom HTTP or local STDIO servers you configure
+            yourself. Tokens and STDIO env values are stored in the system keyring, never in the database.
           </p>
         </div>
         <div className="tabs">
@@ -267,6 +338,10 @@ export function McpPage() {
           <button type="button" className={`tab ${tab === "custom" ? "active" : ""}`} onClick={() => setTab("custom")}>
             <Plus size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
             Custom
+          </button>
+          <button type="button" className={`tab ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")}>
+            <ScrollText size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
+            Audit
           </button>
         </div>
       </div>
@@ -442,6 +517,17 @@ export function McpPage() {
                             <span className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>{tool.name}</span>
                             {tool.read_only && <span className="badge green">read-only</span>}
                             <span className="small muted truncate grow">{tool.description}</span>
+                            <button
+                              type="button"
+                              className={`badge ${tool.allowed ? "green" : "red"}`}
+                              title={tool.allowed ? "Tool allowed — click to disable" : "Tool disabled — click to allow"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void toggleToolPermission(s.id, tool);
+                              }}
+                            >
+                              {tool.allowed ? "allowed" : "disabled"}
+                            </button>
                           </div>
                           {open && (
                             <div className="tool-row-body">
@@ -466,7 +552,7 @@ export function McpPage() {
                                   {callingTool === key ? <Loader2 size={12} className="spin" /> : <Wrench size={12} />}
                                   {callingTool === key ? "Calling…" : "Call tool"}
                                 </button>
-                                <span className="small muted">Calls go directly from Nivora to the server.</span>
+                                <span className="small muted">Calls go directly from Kelmis to the server.</span>
                               </div>
                               {result && (
                                 <>
@@ -488,61 +574,121 @@ export function McpPage() {
       )}
 
       {tab === "custom" && (
-        <div className="card" style={{ maxWidth: 620, display: "flex", flexDirection: "column", gap: 12 }}>
+        <div className="card" style={{ maxWidth: 660, display: "flex", flexDirection: "column", gap: 12 }}>
           <div>
             <div style={{ fontWeight: 700, fontSize: 15 }}>Add a custom MCP server</div>
             <div className="small muted">
-              Any remote Streamable HTTP MCP endpoint. HTTPS is required except for localhost.
+              Remote Streamable HTTP endpoints or a local STDIO command. HTTPS is required for remote hosts except localhost.
+              {customMode === "stdio" && " STDIO commands are spawned directly (never through a shell) only when you connect or call a tool."}
             </div>
           </div>
-          <div className="field">
-            <label>Name</label>
-            <input
-              className="input"
-              placeholder="My internal tools"
-              value={custom.name}
-              onChange={(e) => setCustom({ ...custom, name: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Server URL</label>
-            <input
-              className="input mono"
-              placeholder="https://mcp.example.com/mcp"
-              value={custom.url}
-              onChange={(e) => setCustom({ ...custom, url: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Description (optional)</label>
-            <input
-              className="input"
-              placeholder="What does this server provide?"
-              value={custom.description}
-              onChange={(e) => setCustom({ ...custom, description: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>Bearer token (optional, stored in the system keyring)</label>
-            <input
-              className="input"
-              type="password"
-              placeholder="Leave empty if the server needs no auth"
-              value={custom.token}
-              onChange={(e) => setCustom({ ...custom, token: e.target.value })}
-            />
-          </div>
-          <div className="row">
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => void addCustom()}
-              disabled={addingCustom || !custom.name.trim() || !custom.url.trim()}
-            >
-              {addingCustom ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
-              {addingCustom ? "Connecting…" : "Add & connect"}
+          <div className="tabs">
+            <button type="button" className={`tab ${customMode === "http" ? "active" : ""}`} onClick={() => setCustomMode("http")}>Remote HTTP</button>
+            <button type="button" className={`tab ${customMode === "stdio" ? "active" : ""}`} onClick={() => setCustomMode("stdio")}>
+              <Terminal size={12} style={{ verticalAlign: -2, marginRight: 4 }} /> Local STDIO
             </button>
           </div>
+          {customMode === "http" ? (
+            <>
+              <div className="field">
+                <label>Name</label>
+                <input className="input" placeholder="My internal tools" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>Server URL</label>
+                <input className="input mono" placeholder="https://mcp.example.com/mcp" value={custom.url} onChange={(e) => setCustom({ ...custom, url: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>Description (optional)</label>
+                <input className="input" placeholder="What does this server provide?" value={custom.description} onChange={(e) => setCustom({ ...custom, description: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>Bearer token (optional, stored in the system keyring)</label>
+                <input className="input" type="password" placeholder="Leave empty if the server needs no auth" value={custom.token} onChange={(e) => setCustom({ ...custom, token: e.target.value })} />
+              </div>
+              <div className="row">
+                <button type="button" className="btn primary" onClick={() => void addCustom()} disabled={addingCustom || !custom.name.trim() || !custom.url.trim()}>
+                  {addingCustom ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
+                  {addingCustom ? "Connecting…" : "Add & connect"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="field">
+                <label>Name</label>
+                <input className="input" placeholder="Filesystem tools" value={stdio.name} onChange={(e) => setStdio({ ...stdio, name: e.target.value })} />
+              </div>
+              <div className="row wrap">
+                <div className="field" style={{ flex: 1, minWidth: 160 }}>
+                  <label>Command</label>
+                  <input className="input mono" placeholder="npx" value={stdio.command} onChange={(e) => setStdio({ ...stdio, command: e.target.value })} />
+                </div>
+                <div className="field" style={{ flex: 2, minWidth: 220 }}>
+                  <label>Arguments (space separated)</label>
+                  <input className="input mono" placeholder="-y @modelcontextprotocol/server-filesystem /path" value={stdio.args} onChange={(e) => setStdio({ ...stdio, args: e.target.value })} />
+                </div>
+              </div>
+              <div className="field">
+                <label>Environment variables (KEY=value, one per line — values stored in the system keyring)</label>
+                <textarea className="textarea mono" rows={3} placeholder="API_TOKEN=..." value={stdio.env} onChange={(e) => setStdio({ ...stdio, env: e.target.value })} spellCheck={false} />
+              </div>
+              <div className="field">
+                <label>Description (optional)</label>
+                <input className="input" placeholder="What does this server provide?" value={stdio.description} onChange={(e) => setStdio({ ...stdio, description: e.target.value })} />
+              </div>
+              <div className="row">
+                <button type="button" className="btn primary" onClick={() => void addStdio()} disabled={addingCustom || !stdio.name.trim() || !stdio.command.trim()}>
+                  {addingCustom ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
+                  {addingCustom ? "Starting…" : "Add & connect"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === "audit" && (
+        <div className="stack">
+          <div className="row">
+            <span className="small muted grow">Every MCP tool call, denial and approval request is logged locally.</span>
+            <button type="button" className="btn sm ghost" onClick={() => void refreshAudit()}>
+              <RefreshCw size={12} /> Refresh
+            </button>
+          </div>
+          {audit.length === 0 && <div className="card small muted">No MCP activity recorded yet.</div>}
+          {audit.length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>When</th>
+                    <th>Server</th>
+                    <th>Tool</th>
+                    <th>Action</th>
+                    <th>Outcome</th>
+                    <th>Duration</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {audit.map((a) => (
+                    <tr key={a.id}>
+                      <td className="small muted">{new Date(a.ts).toLocaleTimeString()}</td>
+                      <td className="small mono">{a.server_id}</td>
+                      <td className="small mono">{a.tool_name}</td>
+                      <td className="small">{a.action}</td>
+                      <td>
+                        <span className={`badge ${a.outcome === "ok" ? "green" : a.outcome === "denied" ? "red" : a.outcome === "pending_approval" ? "yellow" : ""}`}>{a.outcome}</span>
+                      </td>
+                      <td className="small muted">{a.duration_ms} ms</td>
+                      <td className="small muted" style={{ maxWidth: 280, wordBreak: "break-word" }}>{a.detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

@@ -609,20 +609,6 @@ impl Database {
             .unwrap_or(0)
     }
 
-    /// Applies a single migration in a transaction. Test hook for rollback/upgrade coverage.
-    #[cfg(test)]
-    pub fn apply_migration_for_test(&self, version: i64, sql: &str) -> Result<(), String> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute_batch(sql).map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT OR REPLACE INTO schema_migrations(version, name, applied_at) VALUES(?, 'test', ?)",
-            params![version, now_ms()],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())
-    }
-
     // settings
 
     pub fn get_setting(&self, key: &str) -> Option<String> {

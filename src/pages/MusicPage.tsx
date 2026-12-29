@@ -250,7 +250,7 @@ export function MusicPage() {
           }
         >
           <p className="small" style={{ margin: 0, color: "var(--text-soft)" }}>
-            This removes all {music.tracks.length} tracks from the Nivora playlist and stops playback. Your audio files
+            This removes all {music.tracks.length} tracks from the Kelmis playlist and stops playback. Your audio files
             are not deleted.
           </p>
         </Modal>

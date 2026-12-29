@@ -360,7 +360,7 @@ export function ChatPage() {
                 <div className="msg-avatar">{isUser ? <User size={15} /> : "N"}</div>
                 <div className="msg-body">
                   <div className="msg-meta">
-                    <strong>{isUser ? "You" : "Nivora"}</strong>
+                    <strong>{isUser ? "You" : "Kelmis"}</strong>
                     {!isUser && m.model && (
                       <span className="badge">
                         {providerName(m.provider_id)} · {m.model}
@@ -381,7 +381,7 @@ export function ChatPage() {
               <div className="msg-avatar">N</div>
               <div className="msg-body">
                 <div className="msg-meta">
-                  <strong>Nivora</strong>
+                  <strong>Kelmis</strong>
                   <span className="badge">
                     {providerName(activeStreaming.providerId)} · {activeStreaming.model}
                   </span>

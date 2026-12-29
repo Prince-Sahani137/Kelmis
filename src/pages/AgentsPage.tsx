@@ -1,569 +1,672 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   Bot,
-  Brain,
-  CheckCircle2,
-  Eye,
-  Info,
+  Columns2,
+  GitBranch,
+  LayoutGrid,
   Loader2,
-  MessageSquare,
-  Pencil,
+  Pause,
   Play,
+  Plus,
   RefreshCw,
+  Send,
+  Settings2,
   Square,
-  Terminal,
+  SquareTerminal,
   Trash2,
-  Wrench,
+  X,
 } from "lucide-react";
 import {
   api,
   errorMessage,
-  type AgentDonePayload,
-  type AgentEvent,
-  type AgentEventKind,
-  type AgentEventPayload,
-  type AgentRun,
+  type AgentSession,
+  type AppEvent,
+  type Conflict,
   type HarnessInfo,
+  type SessionOutput,
+  type Worktree,
 } from "../lib/api";
 import { useApp } from "../lib/ctx";
-import { formatDate, relativeTime } from "../lib/format";
+import { relativeTime } from "../lib/format";
 import { Modal } from "../components/Modal";
 
-function parseEvents(run: AgentRun): AgentEvent[] {
-  try {
-    const parsed = JSON.parse(run.events_json);
-    return Array.isArray(parsed) ? (parsed as AgentEvent[]) : [];
-  } catch {
-    return [];
-  }
+type Layout = "single" | "split" | "grid";
+const MAX_PANES = 4;
+const ACTIVE_STATES = new Set(["starting", "running", "idle", "waiting_approval", "blocked", "stopping"]);
+
+function stateTone(state: string): string {
+  if (state === "running" || state === "starting") return "cyan";
+  if (state === "completed") return "green";
+  if (state === "failed") return "red";
+  if (state === "stopped" || state === "idle") return "yellow";
+  if (state === "waiting_approval") return "purple";
+  return "";
 }
 
-function statusBadge(status: string) {
-  switch (status) {
-    case "running":
-      return <span className="badge cyan"><Loader2 size={11} className="spin" /> running</span>;
-    case "done":
-      return <span className="badge green"><CheckCircle2 size={11} /> done</span>;
-    case "stopped":
-      return <span className="badge yellow">stopped</span>;
-    case "error":
-      return <span className="badge red"><AlertTriangle size={11} /> error</span>;
-    default:
-      return <span className="badge">{status}</span>;
-  }
-}
+function OutputPane({
+  session,
+  outputs,
+  models,
+  harnesses,
+  onChanged,
+}: {
+  session: AgentSession;
+  outputs: SessionOutput[];
+  models: string[];
+  harnesses: HarnessInfo[];
+  onChanged: () => void;
+}) {
+  const app = useApp();
+  const [followUp, setFollowUp] = useState("");
+  const [sending, setSending] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const active = ACTIVE_STATES.has(session.state);
 
-function EventIcon({ kind }: { kind: AgentEventKind }) {
-  switch (kind) {
-    case "thought":
-      return <Brain size={14} />;
-    case "read":
-      return <Eye size={14} />;
-    case "write":
-      return <Pencil size={14} />;
-    case "command":
-      return <Terminal size={14} />;
-    case "tool":
-      return <Wrench size={14} />;
-    case "output":
-      return <MessageSquare size={14} />;
-    case "error":
-      return <AlertTriangle size={14} />;
-    default:
-      return <Info size={14} />;
-  }
-}
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
+  }, [outputs.length]);
 
-function EventRow({ event }: { event: AgentEvent }) {
-  const [expanded, setExpanded] = useState(false);
-  const [showDetail, setShowDetail] = useState(false);
-  const long = event.text.length > 420 || event.text.split("\n").length > 6;
-  const label = event.title || event.kind;
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      onChanged();
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendFollowUp = async () => {
+    const text = followUp.trim();
+    if (!text) return;
+    setSending(true);
+    try {
+      await api.sendSessionInput(session.id, text);
+      setFollowUp("");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const resume = async () => {
+    try {
+      await api.resumeSession(session.id, null);
+      onChanged();
+      app.toast("Session resumed", "success");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+  };
+
   return (
-    <div className={`event ${event.kind}`}>
-      <div className="ev-icon"><EventIcon kind={event.kind} /></div>
-      <div className="ev-body">
-        <div className="ev-title">{label}</div>
-        {event.text && (
-          <div className={`ev-text ${long && !expanded ? "clamped" : ""}`}>{event.text}</div>
-        )}
-        {long && (
-          <button type="button" className="ev-toggle" onClick={() => setExpanded((v) => !v)}>
-            {expanded ? "Show less" : "Show more"}
-          </button>
-        )}
-        {event.detail && (
-          <>
-            <button type="button" className="ev-toggle" onClick={() => setShowDetail((v) => !v)}>
-              {showDetail ? "Hide details" : "Show details"}
+    <section className="agent-pane">
+      <header className="agent-pane-head">
+        <div className="agent-pane-title">
+          <Bot size={15} />
+          <strong>{session.runtime}</strong>
+          {session.model && <span className="badge">{session.model}</span>}
+          <span className={`badge ${stateTone(session.state)}`}>
+            {active && <Loader2 size={10} className="spin" />} {session.state.replace("_", " ")}
+          </span>
+        </div>
+        <div className="agent-pane-actions">
+          {session.worktree_id && (
+            <span className="badge purple" title={session.workspace}>
+              <GitBranch size={11} /> worktree
+            </span>
+          )}
+          {active ? (
+            <>
+              <button type="button" className="btn ghost sm" title="Send interrupt (SIGINT)" disabled={busy}
+                onClick={() => void run(() => api.interruptSession(session.id))}>
+                <Pause size={12} /> Interrupt
+              </button>
+              <button type="button" className="btn danger sm" title="Stop this agent" disabled={busy}
+                onClick={() => void run(() => api.stopSession(session.id))}>
+                <Square size={12} /> Stop
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn sm" title="Resume as a new process in the same session lineage" disabled={busy}
+              onClick={() => void resume()}>
+              <Play size={12} /> Resume
             </button>
-            {showDetail && <div className="ev-detail">{event.detail}</div>}
-          </>
-        )}
+          )}
+        </div>
+      </header>
+      <div className="agent-pane-meta small muted">
+        <span className="mono truncate" title={session.workspace}>{session.workspace.split("/").slice(-2).join("/")}</span>
+        <span>pid {session.pid || "—"}</span>
+        <span>{relativeTime(session.last_active || session.created)}</span>
       </div>
-    </div>
+      <div className="agent-pane-prompt small">{session.prompt}</div>
+      <div className="agent-pane-output" ref={bodyRef}>
+        {outputs.length === 0 && (
+          <div className="small muted" style={{ padding: 12 }}>
+            {active ? "Waiting for output…" : "No output recorded for this session."}
+          </div>
+        )}
+        {outputs.map((o) => (
+          <div key={o.id} className={`agent-line ${o.stream}`}>{o.text}</div>
+        ))}
+      </div>
+      <div className="agent-pane-input">
+        <input
+          className="input sm"
+          placeholder={active ? "Send follow-up input to this agent (stdin)…" : "Session ended — use Resume to continue"}
+          value={followUp}
+          disabled={!active}
+          onChange={(e) => setFollowUp(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void sendFollowUp();
+            }
+          }}
+        />
+        <button type="button" className="btn sm primary" disabled={!active || sending || !followUp.trim()} onClick={() => void sendFollowUp()}>
+          {sending ? <Loader2 size={12} className="spin" /> : <Send size={12} />} Send
+        </button>
+      </div>
+      <div className="agent-pane-foot small muted">
+        <span>{harnesses.find((h) => h.id === session.runtime)?.label ?? session.runtime}</span>
+        {session.model && models.length > 0 && <span>· {session.model}</span>}
+        <span>· {session.permission_profile || "standard"}</span>
+      </div>
+    </section>
   );
 }
 
 export function AgentsPage() {
   const app = useApp();
+  const projectId = app.activeProject?.id ?? "";
   const [harnesses, setHarnesses] = useState<HarnessInfo[]>([]);
-  const [runs, setRuns] = useState<AgentRun[]>([]);
-  const [eventsByRun, setEventsByRun] = useState<Record<string, AgentEvent[]>>({});
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [harnessId, setHarnessId] = useState("opencode");
-  const [models, setModels] = useState<Record<string, string>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("nivora.agent.models") ?? "{}") as Record<string, string>;
-    } catch {
-      return {};
-    }
-  });
-  const [prompt, setPrompt] = useState(() => sessionStorage.getItem("nivora.prompt") ?? "");
-  useEffect(() => sessionStorage.removeItem("nivora.prompt"), [prompt]);
-  const [confirm, setConfirm] = useState<{ harness: HarnessInfo; prompt: string; model: string } | null>(null);
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [outputs, setOutputs] = useState<Record<string, SessionOutput[]>>({});
+  const [eventsBySession, setEventsBySession] = useState<Record<string, AppEvent[]>>({});
+  const [paneIds, setPaneIds] = useState<string[]>([]);
+  const [layout, setLayout] = useState<Layout>("single");
+  const [runtime, setRuntime] = useState("opencode");
+  const [model, setModel] = useState("");
+  const [prompt, setPrompt] = useState(() => sessionStorage.getItem("kelmis.prompt") ?? sessionStorage.getItem("nivora.prompt") ?? "");
+  const [permissionProfile, setPermissionProfile] = useState("standard");
+  const [mcpAccess, setMcpAccess] = useState("inherit");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [editingPath, setEditingPath] = useState<string | null>(null);
-  const [pathDraft, setPathDraft] = useState("");
-  const [detecting, setDetecting] = useState(false);
+  const [opencodeModels, setOpencodeModels] = useState<string[]>([]);
+  const [harnessModal, setHarnessModal] = useState(false);
+  const [paths, setPaths] = useState<Record<string, string>>({});
+  const [worktrees, setWorktrees] = useState<Worktree[]>([]);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const [branchDraft, setBranchDraft] = useState("");
+  const [worktreeSession, setWorktreeSession] = useState("");
+  const [showWorktrees, setShowWorktrees] = useState(false);
+  const outputsRef = useRef(outputs);
+  outputsRef.current = outputs;
+  const activeOutputTimer = useRef<number | null>(null);
 
-  const selectedRunIdRef = useRef<string | null>(null);
-  selectedRunIdRef.current = selectedRunId;
-  const streamRef = useRef<HTMLDivElement>(null);
-  const stickToBottomRef = useRef(true);
+  const fail = useCallback((e: unknown) => setError(errorMessage(e)), []);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await api.listSessions(projectId || null, 100);
+      setSessions(list);
+      setPaneIds((prev) => {
+        const valid = prev.filter((id) => list.some((s) => s.id === id));
+        if (valid.length > 0) return valid;
+        const active = list.filter((s) => ACTIVE_STATES.has(s.state)).slice(0, 1);
+        return active.length ? active.map((s) => s.id) : list.slice(0, 1).map((s) => s.id);
+      });
+    } catch (e) {
+      fail(e);
+    }
+  }, [projectId, fail]);
 
   const refreshHarnesses = useCallback(async () => {
-    setDetecting(true);
     try {
       const list = await api.detectHarnesses();
       setHarnesses(list);
-      setHarnessId((cur) => {
-        const current = list.find((h) => h.id === cur);
-        if (current?.found) return cur;
-        return list.find((h) => h.found)?.id ?? cur;
-      });
+      setRuntime((cur) => (list.find((h) => h.id === cur)?.found ? cur : list.find((h) => h.found)?.id ?? cur));
     } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setDetecting(false);
+      fail(e);
     }
-  }, []);
+  }, [fail]);
 
-  const refreshRuns = useCallback(async () => {
+  const refreshWorktrees = useCallback(async () => {
+    if (!projectId) return;
     try {
-      const list = await api.listAgentRuns(60);
-      setRuns(list);
+      const [list, found] = await Promise.all([
+        api.listWorktrees(projectId),
+        api.listConflicts(projectId).catch(() => [] as Conflict[]),
+      ]);
+      setWorktrees(list);
+      setConflicts(found.filter((c) => !c.resolved));
     } catch (e) {
-      setError(errorMessage(e));
+      fail(e);
+    }
+  }, [projectId, fail]);
+
+  const loadOutput = useCallback(async (id: string) => {
+    try {
+      const rows = await api.sessionOutput(id, 400);
+      setOutputs((prev) => ({ ...prev, [id]: rows }));
+      const evs = await api.sessionEvents(id, 0, 200);
+      setEventsBySession((prev) => ({ ...prev, [id]: evs }));
+    } catch {
+      // session may have been deleted; pane will simply show empty
     }
   }, []);
 
   useEffect(() => {
     void refreshHarnesses();
-    void refreshRuns();
-  }, [refreshHarnesses, refreshRuns]);
+    void refreshSessions();
+    void refreshWorktrees();
+    api.fetchModels("opencode").then(() => api.listProviders()).then((ps) => {
+      const oc = ps.find((p) => p.id === "opencode");
+      if (oc) setOpencodeModels(oc.models);
+    }).catch(() => {});
+    if (prompt) sessionStorage.removeItem("kelmis.prompt");
+  }, [refreshHarnesses, refreshSessions, refreshWorktrees]);
 
-  // Agent events are streamed live from the Rust side; each run keeps its own event list.
+  // Load persisted output for every open pane.
   useEffect(() => {
-    const unlisteners: Array<() => void> = [];
+    for (const id of paneIds) {
+      if (!outputsRef.current[id]) void loadOutput(id);
+    }
+  }, [paneIds, loadOutput]);
+
+  // Live session updates arrive through the shared Kelmis event bus.
+  useEffect(() => {
+    const offs: Array<() => void> = [];
     let dead = false;
-    // StrictMode unmounts before listen() resolves, so late ones hang up right away
-    const keep = (off: () => void) => (dead ? off() : void unlisteners.push(off));
+    const keep = (off: () => void) => (dead ? off() : void offs.push(off));
     (async () => {
       keep(
-        await listen<AgentEventPayload>("agent-event", (ev) => {
-          const { run_id, event } = ev.payload;
-          setEventsByRun((prev) => {
-            const list = prev[run_id] ?? [];
-            const next = [...list, event];
-            if (next.length > 600) next.splice(0, next.length - 600);
-            return { ...prev, [run_id]: next };
-          });
-          setRuns((prev) =>
-            prev.map((r) => (r.id === run_id ? { ...r, status: "running", updated: Date.now() } : r)),
-          );
-        }),
-      );
-      keep(
-        await listen<AgentDonePayload>("agent-done", (ev) => {
-          const { run_id, status } = ev.payload;
-          setRuns((prev) => prev.map((r) => (r.id === run_id ? { ...r, status, updated: Date.now() } : r)));
-          void (async () => {
-            try {
-              const fresh = await api.getAgentRun(run_id);
-              if (fresh) {
-                setRuns((prev) => prev.map((r) => (r.id === run_id ? fresh : r)));
-                setEventsByRun((prev) => {
-                  const live = prev[run_id];
-                  if (!live || live.length === 0) return { ...prev, [run_id]: parseEvents(fresh) };
-                  return prev;
-                });
-              }
-            } catch {
-              // keep the live state
+        await listen<AppEvent>("kelmis-event", (ev) => {
+          const e = ev.payload;
+          if (!e || typeof e !== "object") return;
+          const sid = e.session_id;
+          if (!sid) return;
+          if ((e.kind === "agent.output" || e.kind === "terminal.output") && e.payload && typeof e.payload === "object") {
+            const p = e.payload as { stream?: string; text?: string };
+            if (typeof p.text === "string") {
+              setOutputs((prev) => {
+                const cur = prev[sid] ?? [];
+                const next = [...cur, { id: e.seq + Math.random(), session_id: sid, ts: e.ts, stream: p.stream ?? "stdout", text: p.text! }];
+                if (next.length > 600) next.splice(0, next.length - 600);
+                return { ...prev, [sid]: next };
+              });
+              setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, state: "running", last_active: e.ts } : s)));
             }
-          })();
+          } else if (e.kind.startsWith("agent.") || e.kind.startsWith("verification.") || e.kind.startsWith("worktree.")) {
+            setEventsBySession((prev) => {
+              const cur = prev[sid] ?? [];
+              if (cur.some((x) => x.seq === e.seq)) return prev;
+              return { ...prev, [sid]: [...cur.slice(-199), e] };
+            });
+            if (e.kind === "agent.completed" || e.kind === "agent.stopped" || e.kind === "agent.error" || e.kind === "agent.started") {
+              void refreshSessions();
+            }
+          }
         }),
       );
     })();
     return () => {
-      unlisteners.forEach((u) => u());
       dead = true;
+      offs.forEach((off) => off());
     };
-  }, []);
+  }, [refreshSessions]);
 
-  const selectedRun = useMemo(() => runs.find((r) => r.id === selectedRunId) ?? null, [runs, selectedRunId]);
-
-  const selectRun = (run: AgentRun) => {
-    setSelectedRunId(run.id);
-    setEventsByRun((prev) => {
-      if (prev[run.id] && prev[run.id].length > 0) return prev;
-      return { ...prev, [run.id]: parseEvents(run) };
-    });
-  };
-
-  const selectedEvents = selectedRunId ? eventsByRun[selectedRunId] ?? [] : [];
-
+  // Light polling keeps state badges accurate even if an event is missed.
   useEffect(() => {
-    if (stickToBottomRef.current && streamRef.current) {
-      streamRef.current.scrollTop = streamRef.current.scrollHeight;
-    }
-  }, [selectedEvents.length, selectedRunId]);
+    if (!projectId) return;
+    const timer = window.setInterval(() => {
+      void refreshSessions();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [projectId, refreshSessions]);
 
-  const [openModels, setOpenModels] = useState<string[]>([]);
-  const [freeOnly, setFreeOnly] = useState(false);
-  useEffect(() => {
-    invoke<string[]>("opencode_models").then(setOpenModels).catch((e) => app.toast(errorMessage(e), "error"));
-  }, []);
-  const selectedHarness = harnesses.find((h) => h.id === harnessId) ?? null;
-  const model = models[harnessId] ?? "";
+  const selectedHarness = useMemo(() => harnesses.find((h) => h.id === runtime), [harnesses, runtime]);
+  const modelOptions = runtime === "opencode" ? opencodeModels : [];
 
-  const setModel = (value: string) => {
-    setModels((prev) => {
-      const next = { ...prev, [harnessId]: value };
-      try {
-        localStorage.setItem("nivora.agent.models", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
-  const requestStart = () => {
+  const start = async () => {
     setError(null);
     if (!app.activeProject) {
-      setError("Add and select a workspace first — agents run inside the active workspace.");
-      return;
-    }
-    if (!selectedHarness || !selectedHarness.found) {
-      setError("Select an installed harness first.");
+      setError("Select a workspace project first — agents run inside the active workspace.");
       return;
     }
     if (!prompt.trim()) {
       setError("Write a prompt for the agent first.");
       return;
     }
-    setConfirm({ harness: selectedHarness, prompt: prompt.trim(), model });
-  };
-
-  const startRun = async () => {
-    if (!confirm || !app.activeProject) return;
+    if (!selectedHarness?.found) {
+      setError(`${selectedHarness?.label ?? runtime} is not installed. Set its executable path first.`);
+      return;
+    }
     setStarting(true);
-    setError(null);
     try {
-      const run = await api.startAgentRun({
-        harness: confirm.harness.id,
+      const session = await api.startSession({
+        project_id: app.activeProject.id,
         workspace: app.activeProject.path,
-        prompt: confirm.prompt,
-        model: confirm.model,
+        runtime,
+        model: model.trim(),
+        prompt: prompt.trim(),
+        permission_profile: permissionProfile,
+        mcp_access: mcpAccess,
       });
-      setRuns((prev) => [run, ...prev]);
-      setEventsByRun((prev) => ({ ...prev, [run.id]: [] }));
-      setSelectedRunId(run.id);
       setPrompt("");
-      setConfirm(null);
+      setSessions((prev) => [session, ...prev]);
+      setPaneIds((prev) => {
+        const next = [session.id, ...prev.filter((id) => id !== session.id)];
+        return next.slice(0, MAX_PANES);
+      });
+      setOutputs((prev) => ({ ...prev, [session.id]: [] }));
+      app.toast(`${selectedHarness.label} session started`, "success");
     } catch (e) {
       setError(errorMessage(e));
-      setConfirm(null);
     } finally {
       setStarting(false);
     }
   };
 
-  const stopRun = async (id: string) => {
+  const togglePane = (id: string) => {
+    setPaneIds((prev) => {
+      if (prev.includes(id)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((x) => x !== id);
+      }
+      return [...prev, id].slice(-MAX_PANES);
+    });
+  };
+
+  const stopAll = async () => {
     try {
-      await api.stopAgentRun(id);
+      const n = await api.stopAllSessions();
+      app.toast(`Stopped ${n} active session${n === 1 ? "" : "s"}`, "info");
+      await refreshSessions();
     } catch (e) {
       app.toast(errorMessage(e), "error");
     }
   };
 
-  const deleteRun = async (id: string) => {
+  const savePaths = async () => {
     try {
-      await api.deleteAgentRun(id);
-      setRuns((prev) => prev.filter((r) => r.id !== id));
-      setEventsByRun((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      if (selectedRunIdRef.current === id) setSelectedRunId(null);
-    } catch (e) {
-      app.toast(errorMessage(e), "error");
-    }
-  };
-
-  const savePath = async (id: string) => {
-    try {
-      const list = await api.setHarnessPath(id, pathDraft);
+      let list: HarnessInfo[] = harnesses;
+      for (const h of harnesses) {
+        const entry = paths[h.id];
+        if (entry !== undefined && entry !== h.path) {
+          list = await api.setHarnessPath(h.id, entry);
+        }
+      }
       setHarnesses(list);
-      setEditingPath(null);
-      app.toast(pathDraft.trim() ? "Executable path saved" : "Executable path cleared", "success");
+      setHarnessModal(false);
+      app.toast("Agent runtime paths saved", "success");
     } catch (e) {
       app.toast(errorMessage(e), "error");
     }
   };
+
+  const createWorktree = async () => {
+    if (!projectId || !branchDraft.trim()) return;
+    try {
+      const wt = await api.createWorktree(projectId, branchDraft.trim(), "HEAD");
+      setBranchDraft("");
+      setWorktrees((prev) => [wt, ...prev]);
+      app.toast(`Worktree created on ${wt.branch}`, "success");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+  };
+
+  const launchInWorktree = async (wt: Worktree) => {
+    if (!wt.session_id) return;
+    // A worktree session always starts from the main workspace prompt form.
+    setPaneIds([wt.session_id]);
+    void loadOutput(wt.session_id);
+    app.toast("Worktree session opened", "info");
+  };
+
+  const panes = paneIds.map((id) => sessions.find((s) => s.id === id)).filter(Boolean) as AgentSession[];
+
+  if (!projectId) {
+    return (
+      <div className="page">
+        <div className="empty-state">
+          <Bot size={30} />
+          <h3>No workspace selected</h3>
+          <p>Add and select a project folder first. Agents run only inside a registered workspace.</p>
+          <button type="button" className="btn primary" onClick={() => app.navigate("settings")}>Open settings</button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="page no-pad" style={{ padding: "18px 20px" }}>
-      <div className="agents-grid">
-        <div className="agents-left">
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 15 }}>Agent harnesses</div>
-              <div className="small muted">External CLIs, run only when you approve.</div>
-            </div>
-            <button type="button" className="btn ghost icon sm" onClick={() => void refreshHarnesses()} title="Re-detect harnesses">
-              <RefreshCw size={14} className={detecting ? "spin" : ""} />
+    <div className="agents-workspace">
+      <aside className="agents-side">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <div>
+            <div className="section-title">Agent sessions</div>
+            <div className="small muted">Run multiple agents at once, side by side.</div>
+          </div>
+          <button type="button" className="btn ghost icon sm" title="Refresh sessions" onClick={() => void refreshSessions()}>
+            <RefreshCw size={14} />
+          </button>
+        </div>
+
+        <div className="agents-runtime-row">
+          {harnesses.map((h) => (
+            <button
+              key={h.id}
+              type="button"
+              className={`runtime-chip ${runtime === h.id ? "active" : ""} ${h.found ? "" : "missing"}`}
+              title={h.found ? `${h.label} · ${h.version || h.path}` : `${h.label} not found`}
+              onClick={() => setRuntime(h.id)}
+            >
+              <span className={`dot ${h.found ? "done" : ""}`} />
+              {h.label}
+            </button>
+          ))}
+          <button type="button" className="btn ghost icon sm" title="Configure runtime paths" onClick={() => {
+            setPaths(Object.fromEntries(harnesses.map((h) => [h.id, h.path])));
+            setHarnessModal(true);
+          }}>
+            <Settings2 size={13} />
+          </button>
+        </div>
+
+        <div className="session-form">
+          <div className="row">
+            <select className="select sm" value={permissionProfile} onChange={(e) => setPermissionProfile(e.target.value)} title="Permission profile">
+              <option value="standard">standard permissions</option>
+              <option value="read_only">read-only (where supported)</option>
+            </select>
+            <select className="select sm" value={mcpAccess} onChange={(e) => setMcpAccess(e.target.value)} title="MCP access">
+              <option value="inherit">MCP: inherit config</option>
+              <option value="none">MCP: disabled (Claude)</option>
+            </select>
+          </div>
+          <div className="row">
+            <input
+              className="input sm grow mono"
+              list={`models-${runtime}`}
+              placeholder={selectedHarness?.model_hint || "Model (optional)"}
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            />
+            <datalist id={`models-${runtime}`}>
+              {modelOptions.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </div>
+          <textarea
+            className="textarea"
+            rows={3}
+            placeholder="What should this agent work on?"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+          <div className="row">
+            <button type="button" className="btn primary grow" disabled={starting || !prompt.trim()} onClick={() => void start()}>
+              {starting ? <Loader2 size={13} className="spin" /> : <Plus size={13} />} Start session
+            </button>
+            <button type="button" className="btn danger" title="Emergency stop: kill every active agent session" onClick={() => void stopAll()}>
+              <Square size={12} /> Stop all
             </button>
           </div>
+          {error && (
+            <div className="banner error small">
+              <AlertTriangle size={13} />
+              <span className="grow">{error}</span>
+              <button type="button" className="btn ghost sm" onClick={() => setError(null)}>×</button>
+            </div>
+          )}
+        </div>
 
-          {harnesses.map((h) => (
+        <div className="session-list">
+          {sessions.length === 0 && <p className="small muted" style={{ padding: 6 }}>No sessions yet. Start one above.</p>}
+          {sessions.map((s) => (
             <div
-              key={h.id}
-              className={`harness-card ${h.id === harnessId ? "selected" : ""}`}
-              onClick={() => h.found && setHarnessId(h.id)}
-              style={{ cursor: h.found ? "pointer" : "default" }}
+              key={s.id}
+              className={`session-row ${paneIds.includes(s.id) ? "active" : ""}`}
+              onClick={() => togglePane(s.id)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => e.key === "Enter" && togglePane(s.id)}
+              title="Click to open/close this session pane"
             >
-              <div className="hc-head">
-                <Bot size={15} style={{ color: h.found ? "var(--accent-2)" : "var(--muted)" }} />
-                <span className="hc-name grow">{h.label}</span>
-                {h.found ? <span className="badge green">installed</span> : <span className="badge">not found</span>}
-              </div>
-              <div className="hc-meta">
-                {h.found ? (
-                  <>
-                    {h.version && <span>{h.version} · </span>}
-                    <span className="mono">{h.path}</span>
-                  </>
-                ) : (
-                  <span>
-                    <span className="mono">{h.executable}</span> is not on PATH. Install it or set a custom executable path.
-                  </span>
-                )}
-              </div>
-              {editingPath === h.id ? (
-                <div className="row" style={{ marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
-                  <input
-                    className="input sm mono grow"
-                    placeholder="/path/to/executable"
-                    value={pathDraft}
-                    onChange={(e) => setPathDraft(e.target.value)}
-                    autoFocus
-                  />
-                  <button type="button" className="btn sm primary" onClick={() => void savePath(h.id)}>Save</button>
-                  <button type="button" className="btn sm ghost" onClick={() => setEditingPath(null)}>Cancel</button>
+              <span className={`dot ${ACTIVE_STATES.has(s.state) ? "working" : "done"}`} />
+              <div className="grow min0">
+                <div className="session-row-title truncate">{s.prompt || "(no prompt)"}</div>
+                <div className="small muted">
+                  {s.runtime} · {s.state.replace("_", " ")} · {relativeTime(s.last_active || s.created)}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  style={{ marginTop: 6, paddingLeft: 0 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setEditingPath(h.id);
-                    setPathDraft(h.path);
-                  }}
-                >
-                  <Pencil size={12} /> Set executable path
-                </button>
-              )}
+              </div>
+              {paneIds.includes(s.id) && <span className="badge cyan">pane</span>}
             </div>
           ))}
+        </div>
 
-          <div className="card" style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>New run</div>
-            <div className="small muted">
-              {selectedHarness?.found
-                ? `Runs ${selectedHarness.label} in ${app.activeProject?.path ?? "no workspace"}`
-                : "Select an installed harness above."}
-            </div>
-            <div className="field">
-              <label>Model (optional)</label>
-              {harnessId === "opencode" && openModels.length > 0 ? (
-                <>
-                  <label className="small muted">
-                    <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} /> Free only
-                  </label>
-                  <select className="select sm mono" value={model} onChange={(e) => setModel(e.target.value)}>
-                    <option value="">OpenCode default</option>
-                    {openModels.filter((m) => !freeOnly || /[-:]free$/.test(m)).map((m) => <option key={m}>{m}</option>)}
-                  </select>
-                </>
-              ) : (
-              <input
-                className="input sm mono"
-                placeholder={selectedHarness?.model_hint ?? "model"}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              />
+        <div className="worktree-box">
+          <button type="button" className="row" style={{ width: "100%", background: "none", border: 0, padding: 0, justifyContent: "space-between" }} onClick={() => setShowWorktrees((v) => !v)}>
+            <span className="section-title"><GitBranch size={13} /> Isolated worktrees ({worktrees.length})</span>
+            <span className="small muted">{showWorktrees ? "hide" : "show"}</span>
+          </button>
+          {showWorktrees && (
+            <div className="stack" style={{ marginTop: 8 }}>
+              <div className="row">
+                <input className="input sm grow" placeholder="new branch name" value={branchDraft} onChange={(e) => setBranchDraft(e.target.value)} />
+                <button type="button" className="btn sm" disabled={!branchDraft.trim()} onClick={() => void createWorktree()}>Create</button>
+              </div>
+              <div className="row">
+                <select className="select sm grow" value={worktreeSession} onChange={(e) => setWorktreeSession(e.target.value)}>
+                  <option value="">Assign worktree to session…</option>
+                  {sessions.map((s) => <option key={s.id} value={s.id}>{s.runtime} · {s.prompt.slice(0, 30)}</option>)}
+                </select>
+                <button type="button" className="btn sm" disabled={!worktrees.length || !worktreeSession}
+                  onClick={() => {
+                    const wt = worktrees[worktrees.length - 1];
+                    if (wt && worktreeSession) void api.assignWorktree(wt.id, worktreeSession).then(() => { void refreshWorktrees(); void refreshSessions(); }).catch((e) => app.toast(errorMessage(e), "error"));
+                  }}>
+                  Assign
+                </button>
+              </div>
+              {conflicts.length > 0 && (
+                <div className="banner error small">{conflicts.length} file conflict(s) detected between worktrees.</div>
               )}
-            </div>
-            <div className="field">
-              <label>Prompt</label>
-              <textarea
-                className="textarea"
-                style={{ minHeight: 96 }}
-                placeholder="Describe the task for the agent…"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-              />
-            </div>
-            {error && <div className="banner error small">{error}</div>}
-            <button
-              type="button"
-              className="btn primary"
-              onClick={requestStart}
-              disabled={!selectedHarness?.found || !prompt.trim() || !app.activeProject}
-            >
-              <Play size={14} /> Start run…
-            </button>
-            <div className="small muted">
-              Nivora never adds auto-approval flags. The CLI's own permission settings apply.
-            </div>
-          </div>
-
-          <div className="row" style={{ justifyContent: "space-between", marginTop: 2 }}>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>Runs</div>
-            <span className="small muted">{runs.length}</span>
-          </div>
-          <div className="run-list" style={{ minHeight: 120 }}>
-            {runs.length === 0 && <div className="small muted" style={{ padding: "4px 2px" }}>No agent runs yet.</div>}
-            {runs.map((run) => (
-              <div
-                key={run.id}
-                className={`run-item ${run.id === selectedRunId ? "active" : ""}`}
-                onClick={() => selectRun(run)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => e.key === "Enter" && selectRun(run)}
-              >
-                <div className="ri-main">
-                  <div className="ri-prompt">{run.prompt}</div>
-                  <div className="ri-meta">
-                    {run.harness} · {relativeTime(run.updated)}
+              <button type="button" className="btn sm" onClick={() => void api.detectConflicts(projectId).then(() => refreshWorktrees()).catch((e) => app.toast(errorMessage(e), "error"))}>
+                Detect conflicts
+              </button>
+              {worktrees.map((wt) => (
+                <div key={wt.id} className="worktree-row">
+                  <div className="grow min0">
+                    <div className="small truncate"><GitBranch size={11} /> {wt.branch}</div>
+                    <div className="small muted truncate mono" title={wt.path}>{wt.path.split("/").slice(-2).join("/")}</div>
                   </div>
+                  <button type="button" className="btn ghost sm" title="Open this worktree in a pane" disabled={!wt.session_id} onClick={() => void launchInWorktree(wt)}><SquareTerminal size={12} /></button>
+                  <button type="button" className="btn ghost sm" title="Remove worktree" onClick={() => void api.removeWorktree(wt.id).then(() => refreshWorktrees()).catch((e) => app.toast(errorMessage(e), "error"))}><Trash2 size={12} /></button>
                 </div>
-                {statusBadge(run.status)}
+              ))}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <main className="agents-main">
+        <div className="agents-toolbar">
+          <div className="row">
+            <span className="section-title">Live panes</span>
+            <span className="small muted">{panes.length}/{MAX_PANES} open · click a session on the left to attach</span>
+          </div>
+          <div className="row">
+            <button type="button" className={`btn sm ${layout === "single" ? "primary" : ""}`} onClick={() => setLayout("single")} title="Single pane"><Columns2 size={13} /> 1</button>
+            <button type="button" className={`btn sm ${layout === "split" ? "primary" : ""}`} onClick={() => setLayout("split")} title="Side-by-side split"><Columns2 size={13} /> 2</button>
+            <button type="button" className={`btn sm ${layout === "grid" ? "primary" : ""}`} onClick={() => setLayout("grid")} title="Four-pane grid"><LayoutGrid size={13} /> 4</button>
+          </div>
+        </div>
+
+        {panes.length === 0 ? (
+          <div className="empty-state">
+            <Bot size={30} />
+            <h3>No agent attached</h3>
+            <p>Start a session or click one in the left list to open its live stream in a pane.</p>
+          </div>
+        ) : (
+          <div className={`agent-panes layout-${layout} ${panes.length === 1 ? "one" : panes.length === 2 ? "two" : "many"}`}>
+            {panes.map((s) => (
+              <OutputPane
+                key={s.id}
+                session={s}
+                outputs={outputs[s.id] ?? []}
+                models={modelOptions}
+                harnesses={harnesses}
+                onChanged={() => void refreshSessions()}
+              />
+            ))}
+          </div>
+        )}
+
+        {panes.length > 0 && (
+          <div className="pane-events-strip">
+            {eventsBySession[panes[0].id]?.slice(-6).reverse().map((e) => (
+              <div key={e.seq} className="small muted truncate">
+                <span className="badge">{e.kind}</span> {JSON.stringify(e.payload).slice(0, 160)}
               </div>
             ))}
           </div>
-        </div>
+        )}
+      </main>
 
-        <div className="agents-right">
-          {!selectedRun ? (
-            <div className="run-detail">
-              <div className="empty-state">
-                <Bot size={34} style={{ color: "var(--accent)" }} />
-                <h3>Watch your agents think</h3>
-                <p>
-                  Start a run to see thoughts, file reads, tool calls, commands and output stream in real time.
-                  You can run several agents at once and stop any of them.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="run-detail">
-              <div className="run-detail-head">
-                <span className="badge purple">{selectedRun.harness}</span>
-                {statusBadge(selectedRun.status)}
-                {selectedRun.model && <span className="badge mono">{selectedRun.model}</span>}
-                <span className="small muted truncate" style={{ maxWidth: 280 }} title={selectedRun.workspace}>
-                  {selectedRun.workspace}
-                </span>
-                <span className="small muted">{formatDate(selectedRun.created)}</span>
-                <span className="grow" />
-                {selectedRun.status === "running" && (
-                  <button type="button" className="btn danger sm" onClick={() => void stopRun(selectedRun.id)}>
-                    <Square size={12} /> Stop
-                  </button>
-                )}
-                <button type="button" className="btn ghost icon sm" title="Delete run" onClick={() => void deleteRun(selectedRun.id)}>
-                  <Trash2 size={14} />
-                </button>
-              </div>
-              <div className="run-detail-prompt">{selectedRun.prompt}</div>
-              <div
-                className="event-stream"
-                ref={streamRef}
-                onScroll={(e) => {
-                  const el = e.currentTarget;
-                  stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-                }}
-              >
-                {selectedEvents.length === 0 && (
-                  <div className="small muted" style={{ padding: 8 }}>
-                    {selectedRun.status === "running" ? "Waiting for the agent to respond…" : "No events were recorded for this run."}
-                  </div>
-                )}
-                {selectedEvents.map((ev, i) => (
-                  <EventRow key={i} event={ev} />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {confirm && (
+      {harnessModal && (
         <Modal
-          title={`Run ${confirm.harness.label}?`}
-          onClose={() => !starting && setConfirm(null)}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setConfirm(null)} disabled={starting}>
-                Cancel
-              </button>
-              <button type="button" className="btn primary" onClick={() => void startRun()} disabled={starting}>
-                {starting ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-                {starting ? "Starting…" : "Approve & run"}
-              </button>
-            </>
-          }
+          title="Coding runtime executables"
+          onClose={() => setHarnessModal(false)}
+          footer={<button type="button" className="btn primary" onClick={() => void savePaths()}>Save paths</button>}
         >
-          <p className="small" style={{ marginTop: 0, color: "var(--text-soft)" }}>
-            This launches an external CLI agent on your machine. It can read and modify files inside the workspace
-            and run commands according to its own permission settings. Nivora does not add auto-approval flags.
+          <p className="small muted">
+            Kelmis detects OpenCode, Claude Code and Codex on PATH. If a runtime lives somewhere else, point to its binary here.
+            Agents run inside the workspace with their own permission system — Kelmis never adds auto-approval flags.
           </p>
-          <div className="ai-context-chip" style={{ marginBottom: 8 }}>
-            <strong>Harness:</strong> {confirm.harness.label} ({confirm.harness.path})
-          </div>
-          <div className="ai-context-chip" style={{ marginBottom: 8 }}>
-            <strong>Workspace:</strong> {app.activeProject?.path}
-          </div>
-          {confirm.model && (
-            <div className="ai-context-chip" style={{ marginBottom: 8 }}>
-              <strong>Model:</strong> {confirm.model}
+          {harnesses.map((h) => (
+            <div key={h.id} className="field" style={{ marginTop: 10 }}>
+              <label className="row" style={{ justifyContent: "space-between" }}>
+                <span>{h.label}</span>
+                <span className={`badge ${h.found ? "green" : "yellow"}`}>{h.found ? h.version || "installed" : "not found"}</span>
+              </label>
+              <input
+                className="input sm mono"
+                placeholder={h.executable}
+                value={paths[h.id] ?? ""}
+                onChange={(e) => setPaths((prev) => ({ ...prev, [h.id]: e.target.value }))}
+              />
             </div>
-          )}
-          <div className="ai-context-chip" style={{ whiteSpace: "pre-wrap", maxHeight: 140, overflow: "auto" }}>
-            <strong>Prompt:</strong> {confirm.prompt}
-          </div>
+          ))}
         </Modal>
       )}
     </div>

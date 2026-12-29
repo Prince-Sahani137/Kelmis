@@ -1,4 +1,5 @@
 mod agents;
+mod commands;
 mod db;
 mod files;
 mod git;
@@ -16,10 +17,11 @@ mod tasks;
 mod terminal;
 mod verify;
 mod worktrees;
+mod diagnostics;
+mod skills;
+mod telemetry;
 
 use agents::{AgentHarness, AgentManager, AgentRunRequest, HarnessInfo};
-use approvals::ApprovalInput;
-use checkpoints::Checkpoint;
 use sessions::SessionManager;
 use terminal::TerminalManager;
 use verify::VerificationManager;
@@ -37,7 +39,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
-use events::APP_EVENT;
 
 pub struct AppState {
     db: Arc<Database>,
@@ -49,22 +50,39 @@ pub struct AppState {
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     sessions: Arc<SessionManager>,
     terminals: Arc<TerminalManager>,
+    verifications: Arc<VerificationManager>,
 }
 
 impl AppState {
     fn new() -> Result<Self, String> {
-        // Data lives in $XDG_DATA_HOME/nivora (NIVORA_DATA_DIR overrides it for tests).
-        // One SQLite file, no server, no fuss.
-        let base = std::env::var("NIVORA_DATA_DIR")
+        // Data lives in $XDG_DATA_HOME/kelmis (KELMIS_DATA_DIR overrides it for tests).
+        // One SQLite file, no server, no fuss. Legacy NIVORA_DATA_DIR is still honoured.
+        let base = std::env::var("KELMIS_DATA_DIR")
+            .or_else(|_| std::env::var("NIVORA_DATA_DIR"))
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .or_else(|| dirs::data_dir().map(|d| d.join("nivora")))
-            .unwrap_or_else(|| PathBuf::from(".nivora"));
-        let db = Arc::new(Database::open(&base.join("nivora.db"))?);
+            .or_else(|| dirs::data_dir().map(|d| d.join("kelmis")))
+            .unwrap_or_else(|| PathBuf::from(".kelmis"));
+        let data_dir = dirs::data_dir();
+        // One-time copy of the old Kelmis data folder so existing chats/settings survive the rename.
+        if !base.join("kelmis.db").exists() {
+            if let Some(root) = &data_dir {
+                let old = root.join("nivora").join("kelmis.db");
+                if old.exists() {
+                    let _ = std::fs::create_dir_all(&base);
+                    let _ = std::fs::copy(&old, base.join("kelmis.db"));
+                }
+            }
+        }
+        let db = Arc::new(Database::open(&base.join("kelmis.db"))?);
         db.recover_interrupted_agent_runs();
         sessions::recover_on_startup(&db);
         terminal::recover_on_startup(&db);
+        verify::recover_on_startup(&db);
+        if let Ok(dir) = checkpoints::base_dir() {
+            checkpoints::cleanup_incomplete(&dir);
+        }
         let http = providers::build_http_client()?;
         if db.get_provider("opencode").is_none() {
             db.save_provider("opencode", "OpenCode", "openai", "", true)?;
@@ -80,6 +98,7 @@ impl AppState {
             cancels: Mutex::new(HashMap::new()),
             sessions: Arc::default(),
             terminals: Arc::default(),
+            verifications: Arc::default(),
         })
     }
 }
@@ -115,7 +134,10 @@ fn provider_info(state: &AppState, p: Provider) -> ProviderInfo {
 }
 
 fn mcp_info(state: &AppState, server: McpServer) -> McpServerInfo {
-    let tools = state.db.mcp_tools(&server.id);
+    let mut tools = state.db.mcp_tools(&server.id);
+    for t in &mut tools {
+        t.allowed = mcp::tool_permission(&state.db, &server.id, &t.name, "application", "").0;
+    }
     let has_token = state.secrets.get(&format!("mcp:{}", server.id)).ok().flatten().map(|t| !t.trim().is_empty()).unwrap_or(false);
     let curated = mcp::curated_servers().iter().any(|c| c.id == server.id);
     McpServerInfo { server, tools, has_token, curated }
@@ -460,7 +482,7 @@ struct ConversationDetail {
 }
 
 fn build_chat_system(db: &Database, project_id: &str) -> String {
-    let mut s = String::from("You are Nivora, a precise and helpful AI assistant inside a Linux developer workspace. Use Markdown for code blocks and structure. Be concise unless the user asks for depth.");
+    let mut s = String::from("You are Kelmis, a precise and helpful AI assistant inside a Linux developer workspace. Use Markdown for code blocks and structure. Be concise unless the user asks for depth.");
     if let Some(p) = db.get_project(project_id) {
         s.push_str(&format!("\n\nActive workspace: {} ({})", p.name, p.path));
     }
@@ -561,6 +583,9 @@ async fn send_chat(app: AppHandle, state: State<'_, AppState>, request: ChatRequ
             } else {
                 Some(state.db.add_message(&conversation.id, "assistant", &outcome.content, &provider.id, &model))
             };
+            if !outcome.content.is_empty() {
+                telemetry::record_metric(&state.db, "chat_response_chars", outcome.content.chars().count() as f64, "chars", "chat", "counter", &provider.id, "", "", "");
+            }
             let _ = app.emit("ai-done", AiDone { request_id, channel, cancelled: outcome.cancelled, content: outcome.content, message: saved });
         }
         Err(e) => {
@@ -690,13 +715,34 @@ fn list_mcp_servers(state: State<'_, AppState>) -> Vec<McpServerInfo> {
     list_mcp_infos(&state)
 }
 
+/// Env vars for a STDIO MCP server are kept in the OS keyring; only key names live in the manifest.
+fn mcp_env(state: &AppState, server: &McpServer) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    let manifest: serde_json::Value = serde_json::from_str(&server.manifest_json).unwrap_or(serde_json::Value::Null);
+    if let Some(keys) = manifest.get("env_keys").and_then(|k| k.as_array()) {
+        for key in keys.iter().filter_map(|k| k.as_str()) {
+            if let Ok(Some(val)) = state.secrets.get(&format!("mcp:{}:env:{}", server.id, key)) {
+                env.insert(key.to_string(), val);
+            }
+        }
+    }
+    env
+}
+
 // Status is a plain string: "connected", or "error: <reason>" so the UI can show it without a second field.
 async fn connect_server(state: &AppState, mut server: McpServer) -> McpServerInfo {
     let token = mcp_token(state, &server.id);
     server.status = "connecting".into();
     server.updated = now_ms();
     state.db.save_mcp_server(&server);
-    match mcp::connect_and_list(&server.url, &token, &server.id).await {
+    let listed = if server.transport == "stdio" {
+        let args = mcp::parse_args_json(&server.args_json);
+        let env = mcp_env(state, &server);
+        mcp::connect_and_list_stdio(&server.command, &args, &env, &server.id).await
+    } else {
+        mcp::connect_and_list(&server.url, &token, &server.id).await
+    };
+    match listed {
         Ok(tools) => {
             state.db.save_mcp_tools(&server.id, &tools);
             server.enabled = true;
@@ -866,8 +912,44 @@ async fn call_mcp_tool(state: State<'_, AppState>, server_id: String, tool_name:
     if !args.is_object() {
         return Err("Arguments must be a JSON object.".into());
     }
-    let token = mcp_token(&state, &server_id);
-    mcp::call_remote_tool(&server.url, &token, &tool_name, args).await
+    let (allowed, requires_approval) = mcp::tool_permission(&state.db, &server_id, &tool_name, "application", "");
+    if !allowed {
+        mcp::log_audit(&state.db, &server_id, &tool_name, "tool_call", "denied", "tool disabled by permission", 0);
+        return Err("This tool is disabled by its MCP permission settings.".into());
+    }
+    if requires_approval {
+        let input = approvals::ApprovalInput {
+            action: "mcp_tool".into(),
+            session_id: String::new(),
+            project_id: String::new(),
+            executable: String::new(),
+            args: vec![server_id.clone(), tool_name.clone()],
+            cwd: String::new(),
+            target_paths: vec![],
+            permissions: vec![format!("mcp:{}:{}", server_id, tool_name)],
+            params: args.clone(),
+            explanation: format!("Call MCP tool {}/{}", server_id, tool_name),
+            ttl_ms: None,
+        };
+        if !approvals::has_approved_action(&state.db, &input) {
+            let approval = approvals::create(&state.db, input)?;
+            mcp::log_audit(&state.db, &server_id, &tool_name, "tool_call", "pending_approval", "waiting for user approval", 0);
+            return Err(format!("APPROVAL_REQUIRED:{}", approval.id));
+        }
+    }
+    let started = std::time::Instant::now();
+    let result = if server.transport == "stdio" {
+        let args_list = mcp::parse_args_json(&server.args_json);
+        let env = mcp_env(&state, &server);
+        mcp::call_stdio_tool(&server.command, &args_list, &env, &tool_name, args).await
+    } else {
+        let token = mcp_token(&state, &server_id);
+        mcp::call_remote_tool(&server.url, &token, &tool_name, args).await
+    };
+    let elapsed = started.elapsed().as_millis() as i64;
+    let outcome = if result.is_ok() { "ok" } else { "error" };
+    mcp::log_audit(&state.db, &server_id, &tool_name, "tool_call", outcome, &result.clone().err().unwrap_or_default(), elapsed);
+    result
 }
 
 #[tauri::command]
@@ -1185,14 +1267,14 @@ async fn start_agent_run(app: AppHandle, state: State<'_, AppState>, request: Ag
         return Err("Prompt is too long (limit 20,000 characters).".into());
     }
     let workspace = validate_workspace(&request.workspace)?;
-    // Agents may only run inside a workspace that was explicitly added to Nivora.
+    // Agents may only run inside a workspace that was explicitly added to Kelmis.
     let registered = state
         .db
         .list_projects()
         .iter()
         .any(|p| Path::new(&p.path).canonicalize().map(|c| c == workspace).unwrap_or(false));
     if !registered {
-        return Err("Agents can only run inside a workspace added to Nivora.".into());
+        return Err("Agents can only run inside a workspace added to Kelmis.".into());
     }
     let overrides = harness_overrides(&state.db);
     let executable = agents::resolve_executable(harness, overrides.get(harness.id()).map(|s| s.as_str()))
@@ -1231,9 +1313,14 @@ fn delete_agent_run(state: State<'_, AppState>, id: String) {
 
 #[tauri::command]
 fn terminal_list(state: State<'_, AppState>) -> Vec<terminal::TerminalInfo> {
-    let mut list = state.terminals.list();
+    let mut list = terminal::list_terminals(&state.db, &state.terminals);
     list.sort_by_key(|t| t.created); // hashmap order is chaotic, panes would teleport
     list
+}
+
+#[tauri::command]
+fn terminal_interrupt(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.terminals.interrupt(&id)
 }
 
 #[tauri::command]
@@ -1287,6 +1374,8 @@ async fn task_action(app: AppHandle, state: State<'_, AppState>, id: String, act
     let task = tasks::get_task(&state.db, &id).ok_or("Task not found.")?;
     match action.as_str() {
         "queue" => tasks::queue_task(Some(&app), &state.db, &id)?,
+        "pause" => tasks::pause_task(Some(&app), &state.db, &id)?,
+        "resume" => tasks::resume_task(Some(&app), &state.db, &id)?,
         "retry" => tasks::retry_task(Some(&app), &state.db, &id)?,
         "cancel" => {
             if !task.session_id.is_empty() {
@@ -1312,6 +1401,7 @@ async fn scheduler_tick(app: AppHandle, state: State<'_, AppState>) -> Result<()
             };
             if let Some((status, why)) = end {
                 tasks::set_task_status(Some(&app), db, &task.id, status, why)?;
+                skills::sync_execution_status(db, &task.session_id, status);
             }
         }
         // denied or expired approvals used to leave tasks stuck forever
@@ -1356,7 +1446,7 @@ fn decide_approval(state: State<'_, AppState>, id: String, approve: bool, note: 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let state = AppState::new().expect("failed to initialise Nivora state");
+    let state = AppState::new().expect("failed to initialise Kelmis state");
     // On exit, take the kids with us: stop any running agent process groups and the music player.
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1438,6 +1528,7 @@ pub fn run() {
             terminal_resize,
             terminal_history,
             terminal_close,
+            terminal_interrupt,
             task_list,
             task_create,
             task_delete,
@@ -1446,15 +1537,90 @@ pub fn run() {
             list_approvals,
             decide_approval,
             opencode_models,
+            commands::session_list,
+            commands::session_get,
+            commands::session_start,
+            commands::session_stop,
+            commands::session_interrupt,
+            commands::session_output,
+            commands::session_events,
+            commands::session_resume,
+            commands::session_set_state,
+            commands::sessions_active,
+            commands::sessions_stop_all,
+            commands::task_update,
+            commands::task_depend,
+            commands::task_assign,
+            commands::task_history,
+            commands::scheduler_decisions,
+            commands::scheduler_ready,
+            commands::worktree_list,
+            commands::worktree_create,
+            commands::worktree_assign,
+            commands::worktree_inspect,
+            commands::worktree_remove,
+            commands::conflict_detect,
+            commands::conflict_list,
+            commands::conflict_resolve,
+            commands::checkpoint_list,
+            commands::checkpoint_files,
+            commands::checkpoint_create,
+            commands::checkpoint_update,
+            commands::checkpoint_plan,
+            commands::checkpoint_restore,
+            commands::checkpoint_delete,
+            commands::checkpoint_compare,
+            commands::checkpoint_compare_workspace,
+            commands::verify_profiles,
+            commands::verify_save_profile,
+            commands::verify_delete_profile,
+            commands::verify_run,
+            commands::verify_rerun,
+            commands::verify_runs,
+            commands::verify_get_run,
+            commands::verify_cancel,
+            commands::permission_list,
+            commands::permission_set,
+            commands::approval_history,
+            commands::approval_request,
+            commands::audit_list,
+            commands::events_since,
+            commands::events_replay,
+            commands::skills_list,
+            commands::skills_catalog,
+            commands::skills_save,
+            commands::skills_install,
+            commands::skills_set_enabled,
+            commands::skills_delete,
+            commands::skills_executions,
+            commands::skills_execute,
+            commands::telemetry_summary,
+            commands::telemetry_metrics,
+            commands::telemetry_prune,
+            commands::diagnostics_run,
+            commands::mcp_tool_permissions,
+            commands::mcp_set_tool_permission,
+            commands::mcp_server_permissions,
+            commands::mcp_set_server_permission,
+            commands::mcp_audit,
+            commands::add_stdio_mcp,
+            commands::session_input,
+            commands::events_prune,
+            commands::audit_prune,
+            commands::approval_cancel,
+            commands::permission_check,
+            commands::verify_summary,
+            commands::verify_run_check,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Nivora");
+        .expect("error while building Kelmis");
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             let state = app_handle.state::<AppState>();
             state.agents.stop_all();
             state.sessions.stop_all();
             state.terminals.terminate_all();
+            state.verifications.cancel_all();
             let _ = state.music.stop(&state.db);
         }
     });

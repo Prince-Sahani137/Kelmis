@@ -53,7 +53,7 @@ pub fn build_http_client() -> Result<reqwest::Client, String> {
     // 15s connect timeout. If DNS or the network is cooked, fail fast instead of hanging the UI for a minute.
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .user_agent("Nivora/0.1 (Linux desktop)")
+        .user_agent("Kelmis/0.1 (Linux desktop)")
         .build()
         .map_err(|e| format!("Could not create HTTP client: {e}"))
 }
@@ -277,7 +277,7 @@ pub async fn stream_chat(
                 "messages": openai_messages(system, messages),
                 "stream": true,
             });
-            let mut req = client.post(&url).header("Content-Type", "application/json").header("X-Title", "Nivora").json(&body);
+            let mut req = client.post(&url).header("Content-Type", "application/json").header("X-Title", "Kelmis").json(&body);
             if !key.is_empty() {
                 req = req.bearer_auth(key);
             }

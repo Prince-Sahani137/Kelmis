@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
-pub const CHECK_STATUSES: &[&str] = &["queued", "running", "passed", "failed", "skipped", "cancelled", "timed_out"];
 const MAX_OUTPUT_CHARS: usize = 256 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 
@@ -180,7 +179,7 @@ pub fn save_profile(db: &Database, id: Option<&str>, project_id: &str, name: &st
 }
 
 pub fn delete_profile(db: &Database, id: &str) -> Result<(), String> {
-    let changed = db.query(|conn| Ok(conn.execute("DELETE FROM verification_profiles WHERE id = ?", params![id])?)).map_err(|e| e.to_string())?;
+    let changed = db.query(|conn| conn.execute("DELETE FROM verification_profiles WHERE id = ?", params![id])).map_err(|e| e.to_string())?;
     if changed == 0 {
         return Err("Verification profile not found.".into());
     }
@@ -523,7 +522,6 @@ fn spawn_run(
     let app_task = app.clone();
     let db_task = db.clone();
     let manager_task = manager.clone();
-    let run_id_task = run_id.clone();
     let project_id_task = project_id.to_string();
     let session_id_task = session_id.to_string();
     let task_id_task = task_id.to_string();
@@ -533,10 +531,8 @@ fn spawn_run(
     let profile_task = profile_name.to_string();
     // plain thread: this also gets called from places with no tokio runtime
     std::thread::spawn(move || {
-        let mut index = 0usize;
-        for (_, spec, program, cwd) in owned {
+        for (index, (_, spec, program, cwd)) in owned.into_iter().enumerate() {
             let row_id = format!("{run_id_rows}-{index}");
-            index += 1;
             let started = now_ms();
             let _ = db_task.query(|conn| {
                 conn.execute("UPDATE verification_checks SET status = 'running', started = ? WHERE id = ?", params![started, row_id])?;
@@ -699,7 +695,7 @@ pub fn recover_on_startup(db: &Database) -> usize {
         Ok(())
     });
     db.query(|conn| {
-        Ok(conn.execute("UPDATE verification_runs SET status = 'cancelled', ended = ? WHERE status IN ('queued', 'running')", params![now])?)
+        conn.execute("UPDATE verification_runs SET status = 'cancelled', ended = ? WHERE status IN ('queued', 'running')", params![now])
     })
     .unwrap_or(0)
 }

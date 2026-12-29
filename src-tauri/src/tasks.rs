@@ -5,7 +5,7 @@ use crate::events;
 use crate::security::now_ms;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use tauri::AppHandle;
 
@@ -262,7 +262,7 @@ pub fn create_task(db: &Database, input: TaskInput) -> Result<Task, String> {
     // Reject cycles after insert; the transaction already committed only if the graph is valid below.
     for dep in &input.dependencies {
         if !dep.trim().is_empty() && would_create_cycle(db, &id, dep.trim()) {
-            let _ = db.query(|c| Ok(c.execute("DELETE FROM tasks WHERE id = ?", params![id])?));
+            let _ = db.query(|c| c.execute("DELETE FROM tasks WHERE id = ?", params![id]));
             return Err("That dependency would create a cycle in the task graph.".into());
         }
     }

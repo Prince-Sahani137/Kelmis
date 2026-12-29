@@ -3,7 +3,6 @@ use crate::db::Database;
 use crate::events;
 use crate::security::{now_ms, redact_secrets, resolve_in_workspace, validate_workspace};
 use rusqlite::params;
-use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -17,18 +16,6 @@ use walkdir::WalkDir;
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 500 * 1024 * 1024;
 
-/// Root checkpoint manager, holds DB reference and data dir path.
-#[derive(Clone)]
-pub struct CheckpointsRoot {
-    db: Arc<Database>,
-    data_dir: PathBuf,
-}
-
-impl CheckpointsRoot {
-    pub fn new(db: &Arc<Database>, data_dir: PathBuf) -> Result<Self, String> {
-        Ok(Self { db: db.clone(), data_dir })
-    }
-}
 const EXCLUDED_DIRS: &[&str] = &[
     ".git", "node_modules", "target", "dist", "build", "out", ".next", ".nuxt", ".venv", "venv",
     "__pycache__", ".cache", ".gradle", ".idea", "coverage", "vendor", ".svelte-kit", ".dart_tool",
@@ -116,12 +103,12 @@ pub struct RestoreResult {
 }
 
 pub fn base_dir() -> Result<PathBuf, String> {
-    let base = std::env::var("NIVORA_DATA_DIR")
+    let base = std::env::var("KELMIS_DATA_DIR").or_else(|_| std::env::var("NIVORA_DATA_DIR"))
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::data_dir().map(|d| d.join("nivora")))
-        .unwrap_or_else(|| PathBuf::from(".nivora"));
+        .or_else(|| dirs::data_dir().map(|d| d.join("kelmis")))
+        .unwrap_or_else(|| PathBuf::from(".kelmis"));
     let dir = base.join("checkpoints");
     fs::create_dir_all(dir.join("objects")).map_err(|e| format!("Could not create checkpoint folder: {e}"))?;
     fs::create_dir_all(dir.join("tmp")).map_err(|e| format!("Could not create checkpoint temp folder: {e}"))?;
@@ -450,7 +437,9 @@ fn diff_entries(a: &[FileEntry], b: &[FileEntry]) -> (Vec<DiffEntry>, Vec<DiffEn
 }
 
 pub fn compare_with_workspace(db: &Database, checkpoint_id: &str, workspace: &Path) -> Result<CheckpointDiff, String> {
-    let ck = get_checkpoint(db, checkpoint_id).ok_or_else(|| "Checkpoint not found.".to_string())?;
+    if get_checkpoint(db, checkpoint_id).is_none() {
+        return Err("Checkpoint not found.".to_string());
+    }
     let root = validate_workspace(&workspace.to_string_lossy())?;
     let current = scan_workspace(&root, None)?;
     let old = checkpoint_files(db, checkpoint_id);
@@ -462,7 +451,7 @@ pub fn compare_with_workspace(db: &Database, checkpoint_id: &str, workspace: &Pa
         added,
         removed,
         modified,
-        unchanged: unchanged + 0 * ck.file_count as usize,
+        unchanged,
     })
 }
 
@@ -474,11 +463,6 @@ pub fn compare_checkpoints(db: &Database, a: &str, b: &str) -> Result<Checkpoint
     let new = checkpoint_files(db, b);
     let (added, removed, modified, unchanged) = diff_entries(&old, &new);
     Ok(CheckpointDiff { checkpoint_id: a.to_string(), other_checkpoint_id: Some(b.to_string()), workspace: None, added, removed, modified, unchanged })
-}
-
-fn workspace_fingerprint(root: &Path) -> Result<String, String> {
-    let scan = scan_workspace(root, None)?;
-    Ok(sha256_hex(serde_json::to_string(&scan.entries).unwrap_or_default().as_bytes()))
 }
 
 fn plan_hash(checkpoint_id: &str, workspace: &str, creates: &[FileOp], replaces: &[FileOp], deletes: &[String], fingerprint: &str) -> String {
@@ -495,7 +479,9 @@ fn plan_hash(checkpoint_id: &str, workspace: &str, creates: &[FileOp], replaces:
 
 /// Two-step restore, step 1: compute exactly what would change, without touching the workspace.
 pub fn plan_restore(db: &Database, checkpoint_id: &str, workspace: &Path) -> Result<RestorePlan, String> {
-    let ck = get_checkpoint(db, checkpoint_id).ok_or_else(|| "Checkpoint not found.".to_string())?;
+    if get_checkpoint(db, checkpoint_id).is_none() {
+        return Err("Checkpoint not found.".to_string());
+    }
     let root = validate_workspace(&workspace.to_string_lossy())?;
     let current = scan_workspace(&root, None)?;
     let manifest = checkpoint_files(db, checkpoint_id);
@@ -538,13 +524,10 @@ pub fn plan_restore(db: &Database, checkpoint_id: &str, workspace: &Path) -> Res
         excluded: current.excluded,
         warnings,
     })
-    .map(|p| {
-        let _ = ck;
-        p
-    })
 }
 
 /// Two-step restore, step 2: recompute the plan, require matching hash + confirmed flag, back up, then apply.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_restore(
     app: Option<&AppHandle>,
     db: &Database,
@@ -578,7 +561,7 @@ pub fn apply_restore(
             if !parent_canon.starts_with(&root) {
                 return Err("Restore target escapes the workspace.".into());
             }
-            let tmp = parent_canon.join(format!(".nivora-restore-{}", uuid::Uuid::new_v4()));
+            let tmp = parent_canon.join(format!(".kelmis-restore-{}", uuid::Uuid::new_v4()));
             fs::write(&tmp, &data).map_err(|e| format!("Could not write restored file: {e}"))?;
             #[cfg(unix)]
             {

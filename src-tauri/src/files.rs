@@ -219,7 +219,7 @@ pub fn write_workspace_file(root: &Path, relative: &str, text: &str, encoding: &
     let resolved = resolve_in_workspace(root, raw)?;
     let existing_perms = fs::metadata(&resolved).ok().map(|m| m.permissions());
     // Write to a sibling temp file, then rename over the original: a crash mid-save leaves the old file intact. atomic-ish, no cap.
-    let tmp = parent.join(format!(".{}.nivora.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+    let tmp = parent.join(format!(".{}.kelmis.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
     fs::write(&tmp, &bytes).map_err(|e| format!("Could not write file: {e}"))?;
     if let Some(perms) = existing_perms {
         let _ = fs::set_permissions(&tmp, perms);

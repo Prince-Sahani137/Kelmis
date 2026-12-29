@@ -56,12 +56,12 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn worktree_base_dir() -> Result<PathBuf, String> {
-    let base = std::env::var("NIVORA_DATA_DIR")
+    let base = std::env::var("KELMIS_DATA_DIR").or_else(|_| std::env::var("NIVORA_DATA_DIR"))
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::data_dir().map(|d| d.join("nivora")))
-        .unwrap_or_else(|| PathBuf::from(".nivora"));
+        .or_else(|| dirs::data_dir().map(|d| d.join("kelmis")))
+        .unwrap_or_else(|| PathBuf::from(".kelmis"));
     let dir = base.join("worktrees");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create worktree folder: {e}"))?;
     dir.canonicalize().map_err(|e| format!("Could not resolve worktree folder: {e}"))
@@ -249,9 +249,7 @@ pub fn remove_worktree(app: Option<&AppHandle>, db: &Database, id: &str, base_di
             ttl_ms: None,
         };
         if !approvals::has_approved_action(db, &input) {
-            if let Err(e) = approvals::create(db, input) {
-                return Err(e);
-            }
+            approvals::create(db, input)?;
             return Err("Worktree has uncommitted changes. An approval request was created; approve it, then remove again.".into());
         }
         approvals::verify_and_consume(db, &input)?;
@@ -336,7 +334,7 @@ pub fn detect_conflicts(app: Option<&AppHandle>, db: &Database, project_id: &str
                 "overlapping_files",
                 "warning",
                 &format!("Multiple worktrees modified {file}"),
-                &[file.clone()],
+                std::slice::from_ref(file),
                 branches,
             );
         }
@@ -356,7 +354,7 @@ pub fn detect_conflicts(app: Option<&AppHandle>, db: &Database, project_id: &str
                 "error",
                 &format!("Worktree branch {} is the same branch checked out in the main workspace", wt.branch),
                 &[],
-                &[wt.id.clone()],
+                std::slice::from_ref(&wt.id),
             );
         }
     }
@@ -445,7 +443,7 @@ pub fn list_conflicts(db: &Database, project_id: &str) -> Vec<Conflict> {
 
 pub fn resolve_conflict(db: &Database, id: &str) -> Result<(), String> {
     let changed = db
-        .query(|conn| Ok(conn.execute("UPDATE conflicts SET resolved = ? WHERE id = ? AND resolved IS NULL", params![now_ms(), id])?))
+        .query(|conn| conn.execute("UPDATE conflicts SET resolved = ? WHERE id = ? AND resolved IS NULL", params![now_ms(), id]))
         .map_err(|e| e.to_string())?;
     if changed == 0 {
         return Err("Conflict not found or already resolved.".into());

@@ -70,8 +70,19 @@ impl TerminalManager {
         self.sessions.lock().unwrap().values().map(|s| s.info.lock().unwrap().clone()).collect()
     }
 
+    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<TerminalInfo> {
         self.sessions.lock().unwrap().get(id).map(|s| s.info.lock().unwrap().clone())
+    }
+
+    #[cfg(test)]
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let session = self.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| "Terminal session not found.".to_string())?;
+        if session.info.lock().unwrap().state == "running" {
+            return Err("Terminate the terminal session before removing it.".into());
+        }
+        self.sessions.lock().unwrap().remove(id);
+        Ok(())
     }
 
     pub fn history(&self, id: &str) -> Result<Vec<u8>, String> {
@@ -130,17 +141,9 @@ impl TerminalManager {
         Ok(())
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), String> {
-        let session = self.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| "Terminal session not found.".to_string())?;
-        if session.info.lock().unwrap().state == "running" {
-            return Err("Terminate the terminal session before removing it.".into());
-        }
-        self.sessions.lock().unwrap().remove(id);
-        Ok(())
-    }
-
     pub fn close(&self, id: &str) -> Result<(), String> {
         self.terminate(id)?;
+        // the exit waiter marks the session exited asynchronously; drop it from the live map directly
         self.sessions.lock().unwrap().remove(id);
         Ok(())
     }
@@ -152,17 +155,6 @@ impl TerminalManager {
         }
     }
 
-    pub fn active_pids(&self) -> Vec<(String, u32)> {
-        self.sessions
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(|s| {
-                let info = s.info.lock().unwrap();
-                (info.state == "running" && info.pid > 0).then(|| (info.id.clone(), info.pid as u32))
-            })
-            .collect()
-    }
 }
 
 pub fn default_shell() -> String {
@@ -170,6 +162,7 @@ pub fn default_shell() -> String {
 }
 
 /// Spawns an interactive PTY shell inside a registered workspace. Nothing starts until this is called.
+#[allow(clippy::too_many_arguments)]
 pub fn start_terminal(
     app: Option<AppHandle>,
     db: Arc<Database>,
@@ -206,7 +199,7 @@ pub fn start_terminal(
     cmd.cwd(&cwd_path);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("NIVORA_PANE", "1"); // lets your rc file skip the flex banner
+    cmd.env("KELMIS_PANE", "1"); // lets your rc file skip the flex banner
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start shell: {e}"))?;
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0);
@@ -274,9 +267,7 @@ pub fn start_terminal(
     let id_wait = id.clone();
     let info_wait = info.clone();
     std::thread::spawn(move || {
-        let exit_code = {
-            child.wait().ok().and_then(|s| s.exit_code().try_into().ok()).map(|c: i64| c)
-        };
+        let exit_code = child.wait().ok().map(|s| s.exit_code() as i64);
         let ended = now_ms();
         let _ = db_wait.query(|conn| {
             conn.execute(
@@ -328,10 +319,10 @@ pub fn list_terminals(db: &Database, manager: &TerminalManager) -> Vec<TerminalI
 
 pub fn recover_on_startup(db: &Database) -> usize {
     db.query(|conn| {
-        Ok(conn.execute(
+        conn.execute(
             "UPDATE terminal_sessions SET state = 'exited', ended = COALESCE(ended, ?) WHERE state = 'running'",
             params![now_ms()],
-        )?)
+        )
     })
     .unwrap_or(0)
 }

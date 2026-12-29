@@ -5,7 +5,6 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 
 pub const DEFAULT_TTL_MS: i64 = 15 * 60 * 1000;
 pub const PERMISSION_SCOPES: &[&str] = &[
@@ -18,18 +17,6 @@ pub const PERMISSION_SCOPES: &[&str] = &[
     "mcp_tool",
     "filesystem_path",
 ];
-
-/// Approval engine handles the approval queue, single-use consumption, and permission scoping.
-#[derive(Clone)]
-pub struct ApprovalEngine {
-    db: Arc<Database>,
-}
-
-impl ApprovalEngine {
-    pub fn new(db: &Arc<Database>) -> Result<Self, String> {
-        Ok(Self { db: db.clone() })
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApprovalInput {
@@ -140,10 +127,10 @@ const APPROVAL_COLS: &str = "id, session_id, project_id, action, executable, cwd
 pub fn expire_stale(db: &Database) -> usize {
     let now = now_ms();
     db.query(|conn| {
-        Ok(conn.execute(
+        conn.execute(
             "UPDATE approvals SET status = 'expired', decided_at = ?, decided_by = 'system' WHERE status = 'pending' AND expires <= ?",
             params![now, now],
-        )?)
+        )
     })
     .unwrap_or(0)
 }
@@ -236,10 +223,10 @@ pub fn decide(db: &Database, id: &str, approve: bool, actor: &str, note: &str) -
     let status = if approve { "approved" } else { "rejected" };
     let now = now_ms();
     db.query(|conn| {
-        Ok(conn.execute(
+        conn.execute(
             "UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?, decision_note = ? WHERE id = ? AND status = 'pending'",
             params![status, now, actor.trim(), note.trim(), id],
-        )?)
+        )
     })?;
     audit::record(
         db,
@@ -259,10 +246,10 @@ pub fn cancel(db: &Database, id: &str, actor: &str) -> Result<Approval, String> 
         return Err(format!("Only pending approvals can be cancelled (this one is {}).", current.status));
     }
     db.query(|conn| {
-        Ok(conn.execute(
+        conn.execute(
             "UPDATE approvals SET status = 'cancelled', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'",
             params![now_ms(), actor.trim(), id],
-        )?)
+        )
     })?;
     get(db, id).ok_or_else(|| "Approval request disappeared.".into())
 }
@@ -306,7 +293,7 @@ pub fn verify_and_consume(db: &Database, input: &ApprovalInput) -> Result<Approv
     let now = now_ms();
     let changed = db
         .query(|conn| {
-            Ok(conn.execute("UPDATE approvals SET used_at = ? WHERE id = ? AND used_at IS NULL", params![now, approval.id])?)
+            conn.execute("UPDATE approvals SET used_at = ? WHERE id = ? AND used_at IS NULL", params![now, approval.id])
         })
         .map_err(|e| e.to_string())?;
     if changed != 1 {
@@ -444,7 +431,7 @@ mod tests {
         let mut short = input("b");
         short.ttl_ms = Some(1000);
         let exp = create(&db, short).unwrap();
-        db.query(|c| Ok(c.execute("UPDATE approvals SET expires = ? WHERE id = ?", params![now_ms() - 1, exp.id])?)).unwrap();
+        db.query(|c| c.execute("UPDATE approvals SET expires = ? WHERE id = ?", params![now_ms() - 1, exp.id])).unwrap();
         assert_eq!(get(&db, &exp.id).unwrap().status, "expired");
         assert!(decide(&db, &exp.id, true, "user", "").is_err());
     }

@@ -137,6 +137,59 @@ All file commands reject traversal, absolute paths, symlink escapes and `.git` i
 
 ## Environment variables
 
-- `NIVORA_DATA_DIR` — override the data directory (default `$XDG_DATA_HOME/nivora`).
-- `NIVORA_PROVIDER_<PROVIDER_ID>` e.g. `NIVORA_PROVIDER_OPENAI` — API key override checked before the Secret Service (the key id `provider:openai` becomes `PROVIDER_OPENAI`).
-- `NIVORA_MCP_<SERVER_ID>` e.g. `NIVORA_MCP_DEEPWIKI` — MCP token override (key id `mcp:deepwiki` becomes `MCP_DEEPWIKI`; any non-alphanumeric character becomes `_`).
+- `KELMIS_DATA_DIR` — override the data directory (default `$XDG_DATA_HOME/kelmis`); legacy `NIVORA_DATA_DIR` is still honoured.
+- `KELMIS_PROVIDER_<PROVIDER_ID>` e.g. `KELMIS_PROVIDER_OPENAI` (legacy `NIVORA_PROVIDER_*` honoured) — API key override checked before the Secret Service (the key id `provider:openai` becomes `PROVIDER_OPENAI`).
+- `KELMIS_MCP_<SERVER_ID>` e.g. `KELMIS_MCP_DEEPWIKI` (legacy `NIVORA_MCP_*` honoured) — MCP token override (key id `mcp:deepwiki` becomes `MCP_DEEPWIKI`; any non-alphanumeric character becomes `_`).
+
+## Orchestration commands
+
+All orchestration commands live in `commands.rs` and are registered in `lib.rs`.
+
+### Sessions (multi-agent)
+- `session_list(projectId?, limit?) -> AgentSession[]`
+- `session_get(id) -> AgentSession | null`
+- `session_start(request) -> AgentSession` — `request`: `{ project_id?, workspace, runtime, model?, prompt, permission_profile?, mcp_access?, worktree_id?, branch?, metadata? }`. Workspace must be the active project or one of its worktrees.
+- `session_stop(id)`, `session_interrupt(id)`, `session_input(id, text)`, `session_resume(id, prompt?)`, `session_set_state(id, newState)`
+- `session_output(id, limit?) -> SessionOutput[]`, `session_events(id, since?, limit?) -> AppEvent[]`
+- `sessions_active() -> [id, pid][]`, `sessions_stop_all() -> number`
+
+### Tasks
+- existing `task_list(projectId?)`, `task_create(input)`, `task_delete(id)`, `task_action(id, action)`, `scheduler_tick()`
+- `task_update(id, patch)`, `task_depend(id, on, add)`, `task_assign(id, agent)`, `task_history(id) -> SchedulerDecision[]`
+- `scheduler_decisions(limit?)`, `scheduler_ready() -> [taskId, decision, reason][]`
+- Actions: `queue`, `pause`, `resume`, `retry`, `cancel`.
+
+### Worktrees & conflicts
+- `worktree_list(projectId?)`, `worktree_create(projectId, branch, baseRef)`, `worktree_inspect(id)`, `worktree_remove(id)`, `worktree_assign(id, sessionId)`
+- `conflict_detect(projectId)`, `conflict_list(projectId)`, `conflict_resolve(id)`
+
+### Checkpoints (Time Machine)
+- `checkpoint_list(projectId?)`, `checkpoint_files(id)`, `checkpoint_create(projectId, description, tags)`, `checkpoint_update(id, description?, tags?)`, `checkpoint_delete(id)`
+- `checkpoint_plan(projectId, id) -> RestorePlan`, `checkpoint_restore(projectId, id, planHash, confirmed)` (requires `confirmed: true`)
+- `checkpoint_compare(a, b)`, `checkpoint_compare_workspace(projectId, id)`
+
+### Verification
+- `verify_profiles(projectId?)`, `verify_save_profile(id?, projectId, name, description, checks)`, `verify_delete_profile(id)`
+- `verify_run(projectId, profileId, confirmed)` (requires `confirmed: true`), `verify_run_check(projectId, spec, confirmed)`, `verify_rerun(runId, confirmed)`, `verify_cancel(runId)`
+- `verify_runs(projectId?)`, `verify_get_run(runId)`, `verify_summary(runId)`
+
+### Permissions, approvals, audit & events
+- `permission_list()`, `permission_set(scope, scopeId, permission, granted)`, `permission_check(permission, sessionId, runtime, projectId, workspace) -> bool`
+- `approval_history()`, `approval_request(input)`, `approval_cancel(id)`
+- `audit_list(query: AuditQuery)`, `audit_prune(keep?)`, `events_since(cursor, projectId?, sessionId?)`, `events_replay(projectId?, sessionId?, fromTs?, toTs?)`, `events_prune(maxRows?)`
+
+### Skills & recipes
+- `skills_list(projectId?)`, `skills_catalog()`, `skills_save(input)`, `skills_install(catalogId)`, `skills_set_enabled(id, enabled)`, `skills_delete(id)`
+- `skills_executions(skillId?)`, `skills_execute(skillId, projectId, workspace?, runtime, model?, input?, confirmed)` (requires `confirmed: true`)
+
+### Telemetry & diagnostics
+- `telemetry_summary() -> TelemetrySummary` — real measured values; `token_usage` / `context_usage` are `null` with an explanatory note unless actually reported.
+- `telemetry_metrics(name?, limit?) -> Metric[]`, `telemetry_prune(keep?)`
+- `diagnostics_run() -> DiagnosticsReport` — live environment probe with `ok` / `warn` / `fail` checks and fix guidance.
+
+### MCP permissions, STDIO & audit
+- `add_stdio_mcp({ name, command, args[], env{}, description? }) -> McpServerInfo` — env values stored in the OS keyring, only key names in the database.
+- `mcp_tool_permissions(serverId?)`, `mcp_set_tool_permission(serverId, toolName, scope, scopeId?, allowed, requiresApproval)`
+- `mcp_server_permissions()`, `mcp_set_server_permission(serverId, scope, scopeId?, allowed)`
+- `mcp_audit(serverId?, limit?) -> McpAuditEntry[]`
+- `call_mcp_tool` enforces the most specific tool permission (falling back to server permission, then allow), can require approval (`APPROVAL_REQUIRED:<id>`), supports `http` and `stdio` transports, and logs every call/denial to `mcp_audit`.

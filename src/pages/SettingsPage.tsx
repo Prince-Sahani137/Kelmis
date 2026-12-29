@@ -299,6 +299,7 @@ export function SettingsPage() {
   const [custom, setCustom] = useState({ name: "", kind: "openai", base_url: "", enabled: true });
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [health, setHealth] = useState<{ ok: number; warnings: number; failures: number } | null>(null);
 
   const updateProvider = (p: ProviderInfo) => {
     void app.refreshProviders();
@@ -331,6 +332,13 @@ export function SettingsPage() {
     }
   };
 
+  useEffect(() => {
+    api
+      .runDiagnostics()
+      .then((r) => setHealth({ ok: r.ok, warnings: r.warnings, failures: r.failures }))
+      .catch(() => setHealth(null));
+  }, []);
+
   const defaultProvider = app.providers.find((p) => p.id === app.defaultProvider);
 
   const shown = app.providers.find((p) => p.id === picked);
@@ -355,7 +363,7 @@ export function SettingsPage() {
           </div>
         </div>
         <div className="small muted" style={{ maxWidth: 460 }}>
-          API keys are stored in the Linux Secret Service (keyring) under <span className="mono">dev.nivora.desktop</span>.
+          API keys are stored in the Linux Secret Service (keyring) under <span className="mono">dev.kelmis.desktop</span>.
           They are never written to the SQLite database or logs. Remote endpoints must use HTTPS.
         </div>
       </div>
@@ -383,6 +391,25 @@ export function SettingsPage() {
         ))}
           </div>
         ))}
+      </div>
+
+      <div className="card" style={{ marginTop: 16, maxWidth: 640 }}>
+        <div className="row wrap">
+          <div className="grow">
+            <div style={{ fontWeight: 700, fontSize: 15 }}>Setup &amp; environment</div>
+            <div className="small muted">
+              {health
+                ? `${health.ok} checks passed, ${health.warnings} warnings, ${health.failures} failed — see Diagnostics for details and fixes.`
+                : "Check runtimes, Git, shell, keyring, disk and workspace health."}
+            </div>
+          </div>
+          <button type="button" className="btn sm" onClick={() => app.navigate("diagnostics")}>
+            Open diagnostics
+          </button>
+          <button type="button" className="btn sm ghost" onClick={() => app.navigate("dashboard")}>
+            Telemetry
+          </button>
+        </div>
       </div>
 
       <div className="card" style={{ marginTop: 16, maxWidth: 640, display: "flex", flexDirection: "column", gap: 10 }}>

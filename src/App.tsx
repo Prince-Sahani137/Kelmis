@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { api, errorMessage, type Bootstrap, type MusicState, type Project, type ProviderInfo } from "./lib/api";
-import { AppCtx, type AppShared, type PageId, type ToastKind } from "./lib/ctx";
+import { AppCtx, type AppShared, type ConfirmOptions, type PageId, type ToastKind } from "./lib/ctx";
 import { Approvals } from "./components/Approvals";
+import { Modal } from "./components/Modal";
 import { TasksPage } from "./pages/TasksPage";
 import { TerminalPage } from "./pages/TerminalPage";
 import { Sidebar } from "./components/Sidebar";
@@ -16,11 +17,25 @@ import { McpPage } from "./pages/McpPage";
 import { MemoryPage } from "./pages/MemoryPage";
 import { MusicPage } from "./pages/MusicPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { VerifyPage } from "./pages/VerifyPage";
+import { TimeMachinePage } from "./pages/TimeMachinePage";
+import { SkillsPage } from "./pages/SkillsPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { DiagnosticsPage } from "./pages/DiagnosticsPage";
+import { AuditPage } from "./pages/AuditPage";
 
 interface Toast {
   id: number;
   message: string;
   kind: ToastKind;
+}
+
+interface ConfirmState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger: boolean;
+  resolve: (confirmed: boolean) => void;
 }
 
 const EMPTY_MUSIC: MusicState = {
@@ -33,7 +48,7 @@ const EMPTY_MUSIC: MusicState = {
   current: null,
 };
 
-const PAGES: PageId[] = ["chat", "agents", "git", "editor", "mcp", "memory", "music", "settings", "tasks", "terminal"];
+const PAGES: PageId[] = ["chat", "agents", "tasks", "git", "editor", "terminal", "mcp", "skills", "timemachine", "verify", "dashboard", "diagnostics", "audit", "memory", "music", "settings"];
 
 function initialPage(): PageId {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -52,6 +67,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const toastSeq = useRef(0);
   const musicRef = useRef<MusicState>(EMPTY_MUSIC);
   musicRef.current = music;
@@ -62,6 +78,28 @@ export default function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, kind === "error" ? 7000 : 4000);
+  }, []);
+
+  // In-app confirmation. Native window.confirm() blocks/returns inconsistently in WebKitGTK
+  // (the action can run before the dialog is answered), so we never use it for destructive steps.
+  const confirm = useCallback((options: string | ConfirmOptions) => {
+    const opts = typeof options === "string" ? { message: options } : options;
+    return new Promise<boolean>((resolve) => {
+      setConfirmState({
+        title: opts.title ?? "Please confirm",
+        message: opts.message,
+        confirmLabel: opts.confirmLabel ?? "Confirm",
+        danger: opts.danger ?? false,
+        resolve,
+      });
+    });
+  }, []);
+
+  const answerConfirm = useCallback((confirmed: boolean) => {
+    setConfirmState((cur) => {
+      cur?.resolve(confirmed);
+      return null;
+    });
   }, []);
 
   const applyBootstrap = useCallback((b: Bootstrap) => {
@@ -188,6 +226,7 @@ export default function App() {
       refreshProviders,
       setDefaultModel,
       toast,
+      confirm,
       navigate,
     }),
     [
@@ -203,6 +242,7 @@ export default function App() {
       refreshProviders,
       setDefaultModel,
       toast,
+      confirm,
       navigate,
     ],
   );
@@ -212,7 +252,7 @@ export default function App() {
       <div className="boot-screen">
         <div className="card" style={{ maxWidth: 520, textAlign: "center", padding: 28 }}>
           <AlertTriangle size={32} style={{ color: "var(--danger)" }} />
-          <h2 style={{ margin: "12px 0 6px" }}>Nivora could not start</h2>
+          <h2 style={{ margin: "12px 0 6px" }}>Kelmis could not start</h2>
           <p className="small muted" style={{ margin: 0 }}>{bootError}</p>
           <button type="button" className="btn primary" style={{ marginTop: 16 }} onClick={() => window.location.reload()}>
             Retry
@@ -225,9 +265,9 @@ export default function App() {
   if (!ready) {
     return (
       <div className="boot-screen">
-        <div className="brand-mark" style={{ width: 54, height: 54, fontSize: 26, borderRadius: 16 }}>N</div>
+        <div className="brand-mark" style={{ width: 54, height: 54, fontSize: 26, borderRadius: 16 }}>K</div>
         <div className="row small muted" style={{ marginTop: 14 }}>
-          <Loader2 size={14} className="spin" /> Starting Nivora…
+          <Loader2 size={14} className="spin" /> Starting Kelmis…
         </div>
       </div>
     );
@@ -249,8 +289,35 @@ export default function App() {
           {page === "settings" && <SettingsPage />}
           {page === "tasks" && <TasksPage />}
           {page === "terminal" && <TerminalPage />}
+          {page === "verify" && <VerifyPage />}
+          {page === "timemachine" && <TimeMachinePage />}
+          {page === "skills" && <SkillsPage />}
+          {page === "dashboard" && <DashboardPage />}
+          {page === "diagnostics" && <DiagnosticsPage />}
+          {page === "audit" && <AuditPage />}
           <footer className="playerbar"><MiniPlayer /></footer>
           <Approvals />
+          {confirmState && (
+            <Modal
+              title={confirmState.title}
+              onClose={() => answerConfirm(false)}
+              width={480}
+              footer={
+                <>
+                  <button type="button" className="btn" onClick={() => answerConfirm(false)}>Cancel</button>
+                  <button
+                    type="button"
+                    className={`btn ${confirmState.danger ? "danger" : "primary"}`}
+                    onClick={() => answerConfirm(true)}
+                  >
+                    {confirmState.confirmLabel}
+                  </button>
+                </>
+              }
+            >
+              <p className="small" style={{ whiteSpace: "pre-wrap", margin: 0 }}>{confirmState.message}</p>
+            </Modal>
+          )}
         </div>
       </div>
 

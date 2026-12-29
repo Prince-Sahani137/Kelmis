@@ -1,27 +1,39 @@
 import {
+  Activity,
   Bot,
   Brain,
+  Clock,
   Code2,
   GitBranch,
   ListChecks,
-  SquareTerminal,
   MessageSquare,
   Music2,
   Plug,
+  ScrollText,
   Settings,
+  ShieldCheck,
+  Sparkles,
+  SquareTerminal,
+  Stethoscope,
 } from "lucide-react";
 import { useApp, type PageId } from "../lib/ctx";
 
 const NAV: Array<{ id: PageId; label: string; icon: typeof Bot; group: string }> = [
-  { id: "chat", label: "Chat", icon: MessageSquare, group: "Workspace" },
-  { id: "agents", label: "Agents", icon: Bot, group: "Workspace" },
-  { id: "git", label: "Git", icon: GitBranch, group: "Workspace" },
-  { id: "editor", label: "Editor", icon: Code2, group: "Workspace" },
-  { id: "tasks", label: "Tasks", icon: ListChecks, group: "Workspace" },
-  { id: "terminal", label: "Agent panes", icon: SquareTerminal, group: "Workspace" },
-  { id: "mcp", label: "MCP", icon: Plug, group: "Intelligence" },
-  { id: "memory", label: "Memory", icon: Brain, group: "Intelligence" },
-  { id: "music", label: "Music", icon: Music2, group: "System" },
+  { id: "chat", label: "Chat", icon: MessageSquare, group: "Assist" },
+  { id: "agents", label: "Agents", icon: Bot, group: "Assist" },
+  { id: "tasks", label: "Tasks", icon: ListChecks, group: "Assist" },
+  { id: "git", label: "Git", icon: GitBranch, group: "Build" },
+  { id: "editor", label: "Editor", icon: Code2, group: "Build" },
+  { id: "terminal", label: "Terminal", icon: SquareTerminal, group: "Build" },
+  { id: "timemachine", label: "Time Machine", icon: Clock, group: "Build" },
+  { id: "verify", label: "Verification", icon: ShieldCheck, group: "Build" },
+  { id: "mcp", label: "MCP", icon: Plug, group: "Extend" },
+  { id: "skills", label: "Skills & Recipes", icon: Sparkles, group: "Extend" },
+  { id: "memory", label: "Memory", icon: Brain, group: "Extend" },
+  { id: "music", label: "Music", icon: Music2, group: "Extend" },
+  { id: "dashboard", label: "Telemetry", icon: Activity, group: "System" },
+  { id: "diagnostics", label: "Diagnostics", icon: Stethoscope, group: "System" },
+  { id: "audit", label: "Audit & Activity", icon: ScrollText, group: "System" },
   { id: "settings", label: "Settings", icon: Settings, group: "System" },
 ];
 
@@ -39,7 +51,7 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
       <div className="brand">
         <img className="brand-mark" src="/logo.svg" alt="" />
         <div>
-          <div className="brand-name">NIVORA</div>
+          <div className="brand-name">KELMIS</div>
           <div className="brand-sub">dev studio</div>
         </div>
       </div>

@@ -161,15 +161,15 @@ fn date_from_ms(ms: i64) -> String {
     Local.timestamp_millis_opt(ms).single().map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
 
-/// Writes one Markdown file per memory plus an index into `<vault>/Nivora Memory/`.
+/// Writes one Markdown file per memory plus an index into `<vault>/Kelmis Memory/`.
 pub fn obsidian_export(facts: &[Memory], vault_dir: &Path) -> Result<ObsidianExportResult, String> {
     if !vault_dir.is_dir() {
         return Err("Choose an existing folder for the Obsidian vault.".into());
     }
-    let target: PathBuf = if vault_dir.file_name().and_then(|n| n.to_str()) == Some("Nivora Memory") {
+    let target: PathBuf = if vault_dir.file_name().and_then(|n| n.to_str()) == Some("Kelmis Memory") {
         vault_dir.to_path_buf()
     } else {
-        vault_dir.join("Nivora Memory")
+        vault_dir.join("Kelmis Memory")
     };
     fs::create_dir_all(&target).map_err(|e| format!("Could not create export folder: {e}"))?;
 
@@ -225,8 +225,8 @@ pub fn obsidian_export(facts: &[Memory], vault_dir: &Path) -> Result<ObsidianExp
         written += 1;
     }
 
-    let mut index = String::from("# Nivora Memory\n\n");
-    index.push_str(&format!("Exported {now} from Nivora. Each note is a separate file; wiki links connect the graph.\n"));
+    let mut index = String::from("# Kelmis Memory\n\n");
+    index.push_str(&format!("Exported {now} from Kelmis. Each note is a separate file; wiki links connect the graph.\n"));
     for category in MEMORY_CATEGORIES {
         let list: Vec<&Memory> = facts.iter().filter(|f| f.category == *category).collect();
         if list.is_empty() { continue; }
@@ -240,7 +240,7 @@ pub fn obsidian_export(facts: &[Memory], vault_dir: &Path) -> Result<ObsidianExp
     if facts.is_empty() {
         index.push_str("\nNo memories saved yet.\n");
     }
-    fs::write(target.join("Nivora Memory.md"), index).map_err(|e| format!("Could not write index: {e}"))?;
+    fs::write(target.join("Kelmis Memory.md"), index).map_err(|e| format!("Could not write index: {e}"))?;
     written += 1;
     Ok(ObsidianExportResult { dir: target.to_string_lossy().to_string(), files: written, notes: facts.len() })
 }
@@ -293,7 +293,7 @@ pub fn obsidian_import(db: &Database, folder: &Path) -> Result<ObsidianImportRes
         let raw = match fs::read_to_string(path) { Ok(r) => r, Err(_) => { skipped += 1; continue; } };
         let (fm, body) = parse_frontmatter(&raw);
         let body = body.trim().to_string();
-        if body.is_empty() || body.starts_with("# Nivora Memory") || body.starts_with("# PalmForge Memory") {
+        if body.is_empty() || body.starts_with("# Kelmis Memory") || body.starts_with("# PalmForge Memory") {
             skipped += 1;
             continue;
         }
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(result.notes, 6);
         assert_eq!(result.files, 7);
         let dir = PathBuf::from(&result.dir);
-        assert!(dir.ends_with("Nivora Memory"));
+        assert!(dir.ends_with("Kelmis Memory"));
         let arch = fs::read_to_string(dir.join("Architecture.md")).unwrap();
         assert!(arch.starts_with("---\n"));
         assert!(arch.contains("category: project"));
@@ -376,7 +376,7 @@ mod tests {
         assert!(arch.contains("[[Unknown]]"));
         let plain = fs::read_to_string(dir.join("Plain note without a heading.md")).unwrap();
         assert!(plain.contains("# Plain note without a heading"));
-        let index = fs::read_to_string(dir.join("Nivora Memory.md")).unwrap();
+        let index = fs::read_to_string(dir.join("Kelmis Memory.md")).unwrap();
         assert!(index.contains("[[Architecture|Architecture]]"));
         assert!(index.contains("[[Roadmap|Roadmap]]"));
         assert!(dir.join("Duplicate (4).md").exists());

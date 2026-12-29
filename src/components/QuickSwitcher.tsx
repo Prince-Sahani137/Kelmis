@@ -5,15 +5,21 @@ import { Modal } from "./Modal";
 // order here = the Ctrl+number shortcut, keep it same as the sidebar
 export const PAGES: Array<{ id: PageId; label: string; hint: string }> = [
   { id: "chat", label: "Chat", hint: "Ask AI about your code or anything else" },
-  { id: "agents", label: "Agents", hint: "Let a coding agent do a task, you approve it first" },
+  { id: "agents", label: "Agents", hint: "Run multiple coding agents in live panes" },
+  { id: "tasks", label: "Tasks", hint: "Queue work for agents, you approve each one" },
   { id: "git", label: "Git", hint: "See what changed and get an AI review" },
   { id: "editor", label: "Editor", hint: "Open, edit and preview your files" },
+  { id: "terminal", label: "Terminal", hint: "A real shell inside your workspace" },
   { id: "mcp", label: "MCP", hint: "Plug extra tools into your AI" },
+  { id: "skills", label: "Skills & Recipes", hint: "Reusable prompt skills and multi-step workflows" },
+  { id: "timemachine", label: "Time Machine", hint: "Snapshot and restore workspace files" },
+  { id: "verify", label: "Verification", hint: "Run build, test and lint checks with proof" },
+  { id: "dashboard", label: "Telemetry", hint: "Real local usage metrics and headroom" },
+  { id: "diagnostics", label: "Diagnostics", hint: "Check runtimes, Git, keyring and setup" },
+  { id: "audit", label: "Audit & Activity", hint: "Audit log, approvals, event replay and permissions" },
   { id: "memory", label: "Memory", hint: "Save notes you want the AI to remember" },
   { id: "music", label: "Music", hint: "Play your local tracks while you work" },
   { id: "settings", label: "Settings", hint: "Add AI providers, keys and pick a model" },
-  { id: "tasks", label: "Tasks", hint: "Queue work for agents, you approve each one" },
-  { id: "terminal", label: "Terminal", hint: "A real shell inside your workspace" },
 ];
 
 export function QuickSwitcher() {

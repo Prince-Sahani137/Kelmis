@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
-pub const APP_EVENT: &str = "nivora-event";
+pub const APP_EVENT: &str = "kelmis-event";
 const MAX_STRING: usize = 4000;
 const DEFAULT_MAX_ROWS: i64 = 20_000;
 

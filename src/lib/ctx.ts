@@ -1,9 +1,16 @@
 import { createContext, useContext } from "react";
 import type { MusicState, Project, ProviderInfo } from "./api";
 
-export type PageId = "chat" | "agents" | "git" | "editor" | "mcp" | "memory" | "music" | "settings" | "tasks" | "terminal";
+export type PageId = "chat" | "agents" | "git" | "editor" | "mcp" | "skills" | "memory" | "music" | "settings" | "tasks" | "terminal" | "verify" | "timemachine" | "dashboard" | "diagnostics" | "audit";
 
 export type ToastKind = "info" | "error" | "success";
+
+export interface ConfirmOptions {
+  title?: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+}
 
 export interface AppShared {
   projects: Project[];
@@ -19,6 +26,7 @@ export interface AppShared {
   refreshProviders: () => Promise<void>;
   setDefaultModel: (providerId: string, model: string) => Promise<void>;
   toast: (message: string, kind?: ToastKind) => void;
+  confirm: (options: string | ConfirmOptions) => Promise<boolean>;
   navigate: (page: PageId) => void;
 }
 

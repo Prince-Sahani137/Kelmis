@@ -71,7 +71,7 @@ export function GitPage() {
     app.providers,
     app.defaultProvider,
     app.defaultModel,
-    "nivora.review.model",
+    "kelmis.review.model",
   );
 
   const aiRef = useRef<AiState | null>(null);

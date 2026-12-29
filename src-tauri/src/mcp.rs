@@ -2,7 +2,11 @@ use crate::db::{McpServer, McpTool};
 use crate::security::{redact_secrets, validate_mcp_url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
+use rusqlite::params;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct McpCurated {
@@ -26,7 +30,7 @@ fn curated(id: &str, name: &str, description: &str, url: &str, publisher: &str, 
     }
 }
 
-/// Curated remote MCP servers. All Streamable HTTP, all remote — Nivora never launches a local process for these,
+/// Curated remote MCP servers. All Streamable HTTP, all remote — Kelmis only launches local STDIO servers that you explicitly configure,
 /// which keeps the "one-tap install" story from turning into "one-tap arbitrary code execution".
 pub fn curated_servers() -> Vec<McpCurated> {
     vec![
@@ -72,7 +76,7 @@ impl McpClient {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(45))
-            .user_agent("Nivora/0.1 (Linux desktop)")
+            .user_agent("Kelmis/0.1 (Linux desktop)")
             .build()
             .map_err(|e| format!("Could not create HTTP client: {e}"))?;
         Ok(Self { url, token: token.trim().to_string(), client, session_id: None, next_id: 1 })
@@ -151,7 +155,7 @@ impl McpClient {
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": {"name": "nivora", "version": "0.1.0"}
+                "clientInfo": {"name": "kelmis", "version": "0.1.0"}
             }
         });
         let result = self.post(payload, true).await?.ok_or_else(|| "MCP server returned an empty initialize response.".to_string())?;
@@ -197,38 +201,42 @@ impl McpClient {
         self.next_id += 1;
         let result = self.post(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}), true).await?
             .ok_or_else(|| "MCP server returned an empty tools/call response.".to_string())?;
-        // Flatten MCP content blocks into plain text. Images become a placeholder because we're not rendering them here.
-        let is_error = result.get("isError").and_then(|b| b.as_bool()).unwrap_or(false);
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
-            for item in content {
-                match item.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                    "text" => {
-                        if let Some(t) = item.get("text").and_then(|t| t.as_str()) { parts.push(t.to_string()); }
-                    }
-                    "image" => parts.push(format!("[image: {}]", item.get("mimeType").and_then(|m| m.as_str()).unwrap_or("image"))),
-                    "resource" => {
-                        let text = item.pointer("/resource/text").and_then(|t| t.as_str()).map(|s| s.to_string())
-                            .or_else(|| item.pointer("/resource/uri").and_then(|u| u.as_str()).map(|s| s.to_string()))
-                            .unwrap_or_else(|| "[resource]".into());
-                        parts.push(text);
-                    }
-                    "resource_link" => parts.push(item.get("uri").and_then(|u| u.as_str()).unwrap_or("[resource link]").to_string()),
-                    _ => parts.push(item.to_string()),
-                }
-            }
-        }
-        if parts.is_empty() {
-            if let Some(structured) = result.get("structuredContent") {
-                parts.push(structured.to_string());
-            }
-        }
-        let text: String = parts.join("\n").chars().take(24_000).collect();
-        if is_error {
-            return Err(if text.is_empty() { "The MCP tool reported an error.".into() } else { text });
-        }
-        Ok(if text.is_empty() { "(empty result)".into() } else { text })
+        flatten_tool_result(&result)
     }
+}
+
+/// Flattens MCP content blocks into plain text. Shared by HTTP and STDIO transports.
+fn flatten_tool_result(result: &Value) -> Result<String, String> {
+    let is_error = result.get("isError").and_then(|b| b.as_bool()).unwrap_or(false);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
+        for item in content {
+            match item.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                "text" => {
+                    if let Some(t) = item.get("text").and_then(|t| t.as_str()) { parts.push(t.to_string()); }
+                }
+                "image" => parts.push(format!("[image: {}]", item.get("mimeType").and_then(|m| m.as_str()).unwrap_or("image"))),
+                "resource" => {
+                    let text = item.pointer("/resource/text").and_then(|t| t.as_str()).map(|s| s.to_string())
+                        .or_else(|| item.pointer("/resource/uri").and_then(|u| u.as_str()).map(|s| s.to_string()))
+                        .unwrap_or_else(|| "[resource]".into());
+                    parts.push(text);
+                }
+                "resource_link" => parts.push(item.get("uri").and_then(|u| u.as_str()).unwrap_or("[resource link]").to_string()),
+                _ => parts.push(item.to_string()),
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(structured) = result.get("structuredContent") {
+            parts.push(structured.to_string());
+        }
+    }
+    let text: String = parts.join("\n").chars().take(24_000).collect();
+    if is_error {
+        return Err(if text.is_empty() { "The MCP tool reported an error.".into() } else { text });
+    }
+    Ok(if text.is_empty() { "(empty result)".into() } else { text })
 }
 
 fn rpc_result(msg: Value) -> Result<Value, String> {
@@ -282,8 +290,8 @@ pub async fn call_remote_tool(url: &str, token: &str, name: &str, arguments: Val
     client.call_tool(name, arguments).await
 }
 
-/// Merges enabled Nivora MCP servers into the user's OpenCode config, leaving their other settings alone.
-/// Disabled Nivora servers get removed from the `mcp` section. A backup is written before we touch anything,
+/// Merges enabled Kelmis MCP servers into the user's OpenCode config, leaving their other settings alone.
+/// Disabled Kelmis servers get removed from the `mcp` section. A backup is written before we touch anything,
 /// and if the existing file isn't valid JSON we refuse to overwrite it (politely, but firmly).
 pub fn apply_to_opencode(servers: &[(McpServer, Option<String>)]) -> Result<McpApplyResult, String> {
     let config_dir = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.trim().is_empty()).map(std::path::PathBuf::from)
@@ -306,7 +314,7 @@ pub fn apply_to_opencode(servers: &[(McpServer, Option<String>)]) -> Result<McpA
     // Back up the existing config before merging. If the user hand-edited it, they get a way back.
     let mut backup: Option<String> = None;
     if path.exists() {
-        let backup_path = dir.join("opencode.json.nivora.bak");
+        let backup_path = dir.join("opencode.json.kelmis.bak");
         if std::fs::copy(&path, &backup_path).is_ok() {
             backup = Some(backup_path.to_string_lossy().to_string());
         }
@@ -338,10 +346,405 @@ pub fn apply_to_opencode(servers: &[(McpServer, Option<String>)]) -> Result<McpA
     }
     let pretty = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     // Temp file + rename, same trick as the editor save: no half-written config if the process dies mid-write.
-    let tmp = dir.join("opencode.json.nivora.tmp");
+    let tmp = dir.join("opencode.json.kelmis.tmp");
     std::fs::write(&tmp, pretty).map_err(|e| format!("Could not write OpenCode config: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("Could not save OpenCode config: {e}"))?;
     Ok(McpApplyResult { path: path.to_string_lossy().to_string(), servers: applied, backup })
+}
+
+
+// ---------------------------------------------------------------------------
+// STDIO transport (local MCP server processes)
+// ---------------------------------------------------------------------------
+
+/// A local MCP server launched as a child process, speaking newline-delimited JSON-RPC over stdio.
+/// The process is spawned directly (never through a shell), and killed when the client is dropped.
+pub struct StdioClient {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    next_id: u64,
+}
+
+impl StdioClient {
+    pub async fn spawn(command: &str, args: &[String], env: &HashMap<String, String>) -> Result<Self, String> {
+        let command = command.trim();
+        if command.is_empty() {
+            return Err("This STDIO MCP server has no command configured.".into());
+        }
+        let mut cmd = tokio::process::Command::new(command);
+        cmd.args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not start `{command}`: {}", redact_secrets(&e.to_string())))?;
+        let stdin = child.stdin.take().ok_or_else(|| "MCP server has no stdin.".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "MCP server has no stdout.".to_string())?;
+        Ok(Self {
+            child,
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+            next_id: 1,
+        })
+    }
+
+    async fn send_line(&mut self, payload: &Value) -> Result<(), String> {
+        let line = serde_json::to_string(payload).map_err(|e| e.to_string())?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| format!("Could not write to MCP server: {}", redact_secrets(&e.to_string())))?;
+        self.stdin
+            .write_all(b"\n")
+            .await
+            .map_err(|e| format!("Could not write to MCP server: {}", redact_secrets(&e.to_string())))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|e| format!("Could not flush MCP server stdin: {}", redact_secrets(&e.to_string())))?;
+        Ok(())
+    }
+
+    async fn request(&mut self, payload: Value) -> Result<Value, String> {
+        let wanted_id = payload.get("id").cloned();
+        self.send_line(&payload).await?;
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(30), self.lines.next_line())
+                .await
+                .map_err(|_| "MCP server did not respond in time.".to_string())?
+                .map_err(|e| format!("Could not read from MCP server: {}", redact_secrets(&e.to_string())))?;
+            let Some(raw) = next else {
+                return Err("MCP server closed its output before responding.".into());
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let msg: Value = match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(_) => continue, // some servers print logs to stdout; skip non-JSON lines
+            };
+            if msg.get("id").is_some() && msg.get("id") == wanted_id.as_ref() {
+                return rpc_result(msg);
+            }
+            // notifications and responses to earlier ids are ignored
+        }
+    }
+
+    pub async fn initialize(&mut self) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let result = self
+            .request(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "kelmis", "version": "0.1.0"}
+                }
+            }))
+            .await?;
+        let _ = self
+            .send_line(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
+        Ok(result)
+    }
+
+    pub async fn list_tools(&mut self) -> Result<Vec<McpTool>, String> {
+        let mut tools: Vec<McpTool> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let id = self.next_id;
+            self.next_id += 1;
+            let params = match &cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let result = self.request(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params})).await?;
+            if let Some(arr) = result.get("tools").and_then(|t| t.as_array()) {
+                for t in arr {
+                    let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let description = t.get("description").and_then(|d| d.as_str()).unwrap_or("");
+                    let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({})).to_string();
+                    let read_only = t.pointer("/annotations/readOnlyHint").and_then(|b| b.as_bool()).unwrap_or(false);
+                    tools.push(McpTool { server_id: String::new(), name: name.to_string(), description: description.to_string(), schema, read_only, allowed: false });
+                    if tools.len() >= 500 {
+                        break;
+                    }
+                }
+            }
+            cursor = result.get("nextCursor").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).map(|c| c.to_string());
+            if cursor.is_none() {
+                break;
+            }
+        }
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        tools.dedup_by(|a, b| a.name == b.name);
+        Ok(tools)
+    }
+
+    pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let result = self
+            .request(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}))
+            .await?;
+        flatten_tool_result(&result)
+    }
+
+    pub fn shutdown(mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+pub fn parse_args_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+/// Spawns a local MCP server, initializes it, lists its tools and shuts it down.
+pub async fn connect_and_list_stdio(command: &str, args: &[String], env: &HashMap<String, String>, server_id: &str) -> Result<Vec<McpTool>, String> {
+    let mut client = StdioClient::spawn(command, args, env).await?;
+    client.initialize().await?;
+    let mut tools = client.list_tools().await?;
+    for t in &mut tools {
+        t.server_id = server_id.to_string();
+    }
+    client.shutdown();
+    Ok(tools)
+}
+
+/// Spawns a local MCP server, initializes it, calls one tool and shuts it down.
+pub async fn call_stdio_tool(command: &str, args: &[String], env: &HashMap<String, String>, name: &str, arguments: Value) -> Result<String, String> {
+    let mut client = StdioClient::spawn(command, args, env).await?;
+    client.initialize().await?;
+    let result = client.call_tool(name, arguments).await;
+    client.shutdown();
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Per-server / per-tool permissions and MCP audit history
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ToolPermission {
+    pub server_id: String,
+    pub tool_name: String,
+    pub scope: String,
+    pub scope_id: String,
+    pub allowed: bool,
+    pub requires_approval: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerPermission {
+    pub server_id: String,
+    pub scope: String,
+    pub scope_id: String,
+    pub allowed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpAuditEntry {
+    pub id: i64,
+    pub ts: i64,
+    pub server_id: String,
+    pub tool_name: String,
+    pub action: String,
+    pub outcome: String,
+    pub detail: String,
+    pub duration_ms: i64,
+}
+
+/// Checks the most specific permission row for a tool call. Defaults to allowed when no rule exists.
+pub fn tool_permission(db: &crate::db::Database, server_id: &str, tool_name: &str, scope: &str, scope_id: &str) -> (bool, bool) {
+    let specific: Option<(i64, i64)> = db
+        .query(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT allowed, requires_approval FROM mcp_tool_permissions WHERE server_id = ? AND tool_name = ? AND scope = ? AND scope_id = ?",
+                params![server_id, tool_name, scope, scope_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    if let Some((allowed, approval)) = specific {
+        return (allowed != 0, approval != 0);
+    }
+    let server_row: Option<i64> = db
+        .query(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT allowed FROM mcp_server_permissions WHERE server_id = ? AND scope = ? AND scope_id = ?",
+                params![server_id, scope, scope_id],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    match server_row {
+        Some(a) => (a != 0, false),
+        None => (true, false),
+    }
+}
+
+pub fn set_tool_permission(db: &crate::db::Database, server_id: &str, tool_name: &str, scope: &str, scope_id: &str, allowed: bool, requires_approval: bool) -> Result<(), String> {
+    db.query(|conn| {
+        conn.execute(
+            "INSERT INTO mcp_tool_permissions(server_id, tool_name, scope, scope_id, allowed, requires_approval) VALUES(?, ?, ?, ?, ?, ?)
+             ON CONFLICT(server_id, tool_name, scope, scope_id) DO UPDATE SET allowed = excluded.allowed, requires_approval = excluded.requires_approval",
+            params![server_id, tool_name, scope, scope_id, if allowed { 1 } else { 0 }, if requires_approval { 1 } else { 0 }],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn set_server_permission(db: &crate::db::Database, server_id: &str, scope: &str, scope_id: &str, allowed: bool) -> Result<(), String> {
+    db.query(|conn| {
+        conn.execute(
+            "INSERT INTO mcp_server_permissions(server_id, scope, scope_id, allowed) VALUES(?, ?, ?, ?)
+             ON CONFLICT(server_id, scope, scope_id) DO UPDATE SET allowed = excluded.allowed",
+            params![server_id, scope, scope_id, if allowed { 1 } else { 0 }],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn list_tool_permissions(db: &crate::db::Database, server_id: Option<&str>) -> Vec<ToolPermission> {
+    db.query(|conn| {
+        let (sql, args): (String, Vec<String>) = match server_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => (
+                "SELECT server_id, tool_name, scope, scope_id, allowed, requires_approval FROM mcp_tool_permissions WHERE server_id = ? ORDER BY tool_name, scope".into(),
+                vec![id.to_string()],
+            ),
+            None => (
+                "SELECT server_id, tool_name, scope, scope_id, allowed, requires_approval FROM mcp_tool_permissions ORDER BY server_id, tool_name, scope".into(),
+                vec![],
+            ),
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(ToolPermission {
+                server_id: r.get(0)?,
+                tool_name: r.get(1)?,
+                scope: r.get(2)?,
+                scope_id: r.get(3)?,
+                allowed: r.get::<_, i64>(4)? != 0,
+                requires_approval: r.get::<_, i64>(5)? != 0,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })
+    .unwrap_or_default()
+}
+
+pub fn list_server_permissions(db: &crate::db::Database) -> Vec<ServerPermission> {
+    db.query(|conn| {
+        let mut stmt = conn.prepare("SELECT server_id, scope, scope_id, allowed FROM mcp_server_permissions ORDER BY server_id, scope")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ServerPermission {
+                server_id: r.get(0)?,
+                scope: r.get(1)?,
+                scope_id: r.get(2)?,
+                allowed: r.get::<_, i64>(3)? != 0,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })
+    .unwrap_or_default()
+}
+
+pub fn log_audit(db: &crate::db::Database, server_id: &str, tool_name: &str, action: &str, outcome: &str, detail: &str, duration_ms: i64) {
+    let clean: String = redact_secrets(detail).chars().take(1000).collect();
+    let _ = db.query(|conn| {
+        conn.execute(
+            "INSERT INTO mcp_audit(ts, server_id, tool_name, action, outcome, detail, duration_ms) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            params![crate::security::now_ms(), server_id, tool_name, action, outcome, clean, duration_ms],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn list_audit(db: &crate::db::Database, server_id: Option<&str>, limit: i64) -> Vec<McpAuditEntry> {
+    db.query(|conn| {
+        let (sql, args): (String, Vec<String>) = match server_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => (
+                "SELECT id, ts, server_id, tool_name, action, outcome, detail, duration_ms FROM mcp_audit WHERE server_id = ? ORDER BY id DESC LIMIT ?".into(),
+                vec![id.to_string(), limit.clamp(1, 500).to_string()],
+            ),
+            None => (
+                "SELECT id, ts, server_id, tool_name, action, outcome, detail, duration_ms FROM mcp_audit ORDER BY id DESC LIMIT ?".into(),
+                vec![limit.clamp(1, 500).to_string()],
+            ),
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(McpAuditEntry {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                server_id: r.get(2)?,
+                tool_name: r.get(3)?,
+                action: r.get(4)?,
+                outcome: r.get(5)?,
+                detail: r.get(6)?,
+                duration_ms: r.get(7)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })
+    .unwrap_or_default()
+}
+
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use crate::db::Database;
+
+    #[test]
+    fn permissions_default_allow_and_override_per_tool() {
+        let db = Database::open_in_memory().unwrap();
+        db.query(|conn| {
+            conn.execute("INSERT INTO mcp_servers(id, name, description, source, url, transport, publisher, version, auth, enabled, status, created, updated) VALUES('s1', 'S', '', 'custom', '', 'stdio', 'x', '1', 'none', 1, 'connected', 1, 1)", [])?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(tool_permission(&db, "s1", "read", "application", ""), (true, false));
+        set_tool_permission(&db, "s1", "write", "application", "", false, false).unwrap();
+        assert_eq!(tool_permission(&db, "s1", "write", "application", ""), (false, false));
+        set_tool_permission(&db, "s1", "write", "application", "", true, true).unwrap();
+        assert_eq!(tool_permission(&db, "s1", "write", "application", ""), (true, true));
+        set_server_permission(&db, "s1", "application", "", false).unwrap();
+        assert_eq!(tool_permission(&db, "s1", "read", "application", ""), (false, false));
+        assert_eq!(tool_permission(&db, "s1", "write", "application", ""), (true, true));
+        assert_eq!(list_tool_permissions(&db, Some("s1")).len(), 1);
+        assert_eq!(list_server_permissions(&db).len(), 1);
+    }
+
+    #[test]
+    fn audit_is_recorded_and_redacts_secrets() {
+        let db = Database::open_in_memory().unwrap();
+        log_audit(&db, "s1", "search", "tool_call", "error", "failed with token=sk-secret123456", 42);
+        let rows = list_audit(&db, Some("s1"), 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "error");
+        assert!(!rows[0].detail.contains("sk-secret123456"));
+    }
 }
 
 #[cfg(test)]
