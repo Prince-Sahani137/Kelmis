@@ -225,7 +225,8 @@ pub fn build_agent_args(harness: AgentHarness, model: &str) -> Vec<String> {
 }
 
 pub fn agent_prompt_via_stdin(harness: AgentHarness) -> bool {
-    harness == AgentHarness::Claude
+    // stdin for opencode too: its argv parsing lost the message, and a "-flag" prompt can't sneak in
+    matches!(harness, AgentHarness::Claude | AgentHarness::OpenCode)
 }
 
 #[cfg(test)]
@@ -829,10 +830,11 @@ mod tests {
     fn builds_commands_without_auto_approval() {
         let opencode = build_agent_command(AgentHarness::OpenCode, "/usr/bin/opencode", "fix tests", "openai/gpt-4o");
         assert_eq!(opencode[0], "/usr/bin/opencode");
-        for arg in ["run", "--format", "json", "--thinking", "--standalone", "--model", "openai/gpt-4o", "--", "fix tests"] {
+        for arg in ["run", "--format", "json", "--thinking", "--standalone", "--model", "openai/gpt-4o"] {
             assert!(opencode.contains(&arg.to_string()), "missing {arg}");
         }
-        assert!(!opencode.iter().any(|a| a == "--auto"));
+        assert!(!opencode.iter().any(|a| a == "--auto" || a == "fix tests"));
+        assert!(agent_prompt_via_stdin(AgentHarness::OpenCode));
 
         let claude = build_agent_command(AgentHarness::Claude, "/usr/bin/claude", "fix tests", "");
         for arg in ["-p", "--output-format", "stream-json", "--verbose"] {

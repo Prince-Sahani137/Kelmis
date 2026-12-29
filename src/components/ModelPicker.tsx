@@ -65,6 +65,7 @@ export function ModelPicker({ providers, providerId, model, onChange, direction 
     };
   }, [open]);
 
+  const [freeOnly, setFreeOnly] = useState(false);
   const ready = providers.filter(isReady);
   const current = ready.find((p) => p.id === providerId);
   const browsing = ready.find((p) => p.id === browseProvider) ?? ready[0];
@@ -117,7 +118,10 @@ export function ModelPicker({ providers, providerId, model, onChange, direction 
                 No models listed yet. Type a model id below or fetch models in Settings.
               </div>
             )}
-            {browsing?.models.map((m) => {
+            <label className="small muted">
+              <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} /> Free only
+            </label>
+            {browsing?.models.filter((m) => !freeOnly || /[-:]free$/.test(m)).map((m) => {
               const active = browsing.id === providerId && m === model;
               return (
                 <button

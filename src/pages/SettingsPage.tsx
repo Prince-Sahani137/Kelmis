@@ -294,6 +294,7 @@ function ProviderCard({ provider, isDefault, defaultModel, onUpdated, onDeleted 
 }
 
 export function SettingsPage() {
+  const [picked, setPicked] = useState("");
   const app = useApp();
   const [custom, setCustom] = useState({ name: "", kind: "openai", base_url: "", enabled: true });
   const [adding, setAdding] = useState(false);
@@ -332,6 +333,8 @@ export function SettingsPage() {
 
   const defaultProvider = app.providers.find((p) => p.id === app.defaultProvider);
 
+  const shown = app.providers.find((p) => p.id === picked) ?? app.providers[0];
+
   return (
     <div className="page">
       <div className="page-header">
@@ -357,8 +360,16 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <div className="settings-grid">
-        {app.providers.map((p) => (
+      <div className="settings-split">
+        <nav className="settings-list">
+          {app.providers.map((p) => (
+            <button key={p.id} type="button" className={`nav-item ${p.id === shown?.id ? "active" : ""}`} onClick={() => setPicked(p.id)}>
+              {p.name}
+            </button>
+          ))}
+        </nav>
+        {/* one provider at a time, the wall of forms was not it */}
+        {app.providers.filter((p) => p.id === shown?.id).map((p) => (
           <ProviderCard
             key={p.id}
             provider={p}

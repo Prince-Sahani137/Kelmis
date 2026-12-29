@@ -188,6 +188,8 @@ export function GitPage() {
     })();
     return () => {
       unlisteners.forEach((u) => u());
+      // late listeners unsubscribe on arrival, otherwise every event shows up twice
+      unlisteners.push = (off) => (off(), 0);
     };
   }, []);
 

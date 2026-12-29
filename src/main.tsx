@@ -9,6 +9,9 @@ import "@fontsource/hubot-sans/600.css";
 import "@fontsource/reddit-mono/400.css";
 import "@fontsource/reddit-mono/500.css";
 import "./styles.css";
+import { enableResize } from "./lib/resize";
+
+enableResize();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

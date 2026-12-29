@@ -545,6 +545,8 @@ a {
 
 .workspace-picker {
   position: relative;
+  display: flex;
+  gap: 6px;
 }
 .workspace-btn {
   display: flex;
@@ -2213,3 +2215,13 @@ h1 { font-size: 16px; } h2 { font-size: 14px; } h3 { font-size: 13px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .dot.working { background: var(--warn); }
 .dot.done { background: var(--success); }
+
+/* popovers were hiding under the page, couldn't even see "add workspace" */
+.topbar { position: relative; z-index: 40; }
+.app-shell { grid-template-rows: 100%; }
+.sidebar { overflow-y: auto; }
+body.resizing { user-select: none; cursor: col-resize; }
+body.resizing iframe { pointer-events: none; }
+.settings-split { display: grid; grid-template-columns: 160px minmax(0, 640px); gap: 16px; }
+.settings-list { display: flex; flex-direction: column; gap: 1px; }
+.settings-split .provider-card { background: none; border: 0; padding: 0; }

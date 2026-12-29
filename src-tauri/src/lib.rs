@@ -350,6 +350,21 @@ async fn set_harness_path(state: State<'_, AppState>, harness: String, path: Str
         .map_err(|e| format!("Could not detect agent harnesses: {e}"))
 }
 
+#[tauri::command]
+async fn opencode_models(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let overrides = harness_overrides(&state.db);
+    let Some(bin) = agents::resolve_executable(AgentHarness::OpenCode, overrides.get("opencode").map(String::as_str)) else {
+        return Ok(vec![]);
+    };
+    let run = tokio::process::Command::new(bin).args(["models", "--standalone"]).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+        .await
+        .map_err(|_| "OpenCode took too long to list models.")?
+        .map_err(|e| format!("Could not list OpenCode models: {e}"))?;
+    // only keep "provider/model" lines, anything else is chatter
+    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(String::from).collect())
+}
+
 // chat & conversations
 
 #[derive(Clone, Serialize)]
@@ -1367,6 +1382,7 @@ pub fn run() {
             scheduler_tick,
             list_approvals,
             decide_approval,
+            opencode_models,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Nivora");

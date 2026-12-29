@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
@@ -207,6 +208,8 @@ export function AgentsPage() {
     })();
     return () => {
       unlisteners.forEach((u) => u());
+      // late listeners unsubscribe on arrival, otherwise every event shows up twice
+      unlisteners.push = (off) => (off(), 0);
     };
   }, []);
 
@@ -228,6 +231,11 @@ export function AgentsPage() {
     }
   }, [selectedEvents.length, selectedRunId]);
 
+  const [openModels, setOpenModels] = useState<string[]>([]);
+  const [freeOnly, setFreeOnly] = useState(false);
+  useEffect(() => {
+    invoke<string[]>("opencode_models").then(setOpenModels).catch((e) => app.toast(errorMessage(e), "error"));
+  }, []);
   const selectedHarness = harnesses.find((h) => h.id === harnessId) ?? null;
   const model = models[harnessId] ?? "";
 
@@ -394,12 +402,24 @@ export function AgentsPage() {
             </div>
             <div className="field">
               <label>Model (optional)</label>
+              {harnessId === "opencode" && openModels.length > 0 ? (
+                <>
+                  <label className="small muted">
+                    <input type="checkbox" checked={freeOnly} onChange={(e) => setFreeOnly(e.target.checked)} /> Free only
+                  </label>
+                  <select className="select sm mono" value={model} onChange={(e) => setModel(e.target.value)}>
+                    <option value="">OpenCode default</option>
+                    {openModels.filter((m) => !freeOnly || /[-:]free$/.test(m)).map((m) => <option key={m}>{m}</option>)}
+                  </select>
+                </>
+              ) : (
               <input
                 className="input sm mono"
                 placeholder={selectedHarness?.model_hint ?? "model"}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
               />
+              )}
             </div>
             <div className="field">
               <label>Prompt</label>
