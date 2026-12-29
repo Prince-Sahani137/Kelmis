@@ -2182,3 +2182,34 @@ kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--borde
 /* tasks + terminal screens */
 .stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .line { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+
+/* compact mode: less boxes, less yapping, same app */
+body { font-size: 12.5px; }
+h1 { font-size: 16px; } h2 { font-size: 14px; } h3 { font-size: 13px; }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+.app-shell { grid-template-columns: 168px 1fr; }
+.sidebar { padding: 8px 6px; gap: 1px; }
+.brand-mark { width: 26px; height: 26px; border-radius: 6px; background: none; }
+.nav-item { padding: 4px 8px; gap: 8px; border: 0; border-radius: 5px; }
+/* was white on light grey, literally unreadable */
+.nav-item.active { background: var(--accent-soft); color: var(--text); }
+.sidebar-footer { padding: 6px 8px; background: none; border: 0; }
+.topbar { height: 40px; flex-basis: 40px; padding: 0 12px; gap: 8px; }
+.topbar-hint { display: none; }
+.page { padding: 12px; }
+.card { padding: 8px 0; background: none; border: 0; border-bottom: 1px solid var(--border-soft); border-radius: 0; box-shadow: none; }
+.btn { padding: 4px 10px; font-size: 12px; }
+.btn.sm { padding: 2px 8px; font-size: 11px; }
+.input, .textarea { padding: 5px 8px; }
+
+.panes-page { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.panes { flex: 1; min-height: 0; overflow: auto; display: grid; gap: 1px; background: var(--border-soft);
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); grid-auto-rows: minmax(220px, 1fr); }
+.pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #000; }
+.pane header { display: flex; align-items: center; gap: 6px; padding: 2px 6px; font-size: 11px; color: var(--muted); background: var(--bg-soft); }
+.pane header button { margin-left: auto; }
+.pane:focus-within header { background: var(--panel-3); }
+.pane-term { flex: 1; min-height: 0; overflow: hidden; padding: 4px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.dot.working { background: var(--warn); }
+.dot.done { background: var(--success); }
