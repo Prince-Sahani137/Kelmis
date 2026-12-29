@@ -1,0 +1,625 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  KeyRound,
+  Loader2,
+  Plug,
+  Plus,
+  RefreshCw,
+  Server,
+  Settings2,
+  Store,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import {
+  api,
+  errorMessage,
+  type McpApplyResult,
+  type McpCurated,
+  type McpServerInfo,
+  type McpTool,
+} from "../lib/api";
+import { useApp } from "../lib/ctx";
+import { prettyJson } from "../lib/format";
+import { Modal } from "../components/Modal";
+
+type Tab = "marketplace" | "installed" | "custom";
+
+function authLabel(auth: string): string {
+  if (auth === "required") return "Token required";
+  if (auth === "optional") return "Optional token";
+  return "No auth";
+}
+
+function StatusBadge({ status }: { status: string }) {
+  if (status === "connected") return <span className="badge green"><CheckCircle2 size={11} /> connected</span>;
+  if (status === "connecting") return <span className="badge cyan"><Loader2 size={11} className="spin" /> connecting</span>;
+  if (status === "needs_token") return <span className="badge yellow"><KeyRound size={11} /> token needed</span>;
+  if (status.startsWith("error")) {
+    return (
+      <span className="badge red" title={status}>
+        <AlertTriangle size={11} /> error
+      </span>
+    );
+  }
+  if (status === "disabled") return <span className="badge">disabled</span>;
+  return <span className="badge">{status}</span>;
+}
+
+export function McpPage() {
+  const app = useApp();
+  const [tab, setTab] = useState<Tab>("marketplace");
+  const [curated, setCurated] = useState<McpCurated[]>([]);
+  const [servers, setServers] = useState<McpServerInfo[]>([]);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [installTarget, setInstallTarget] = useState<McpCurated | null>(null);
+  const [installToken, setInstallToken] = useState("");
+  const [tokenTarget, setTokenTarget] = useState<McpServerInfo | null>(null);
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [expandedTool, setExpandedTool] = useState<string | null>(null);
+  const [toolArgs, setToolArgs] = useState<Record<string, string>>({});
+  const [toolResult, setToolResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [callingTool, setCallingTool] = useState<string | null>(null);
+  const [custom, setCustom] = useState({ name: "", url: "", description: "", token: "" });
+  const [addingCustom, setAddingCustom] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyResult, setApplyResult] = useState<McpApplyResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refreshServers = useCallback(async () => {
+    try {
+      setServers(await api.listMcpServers());
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [list] = await Promise.all([api.mcpCurated(), refreshServers()]);
+        setCurated(list);
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+    })();
+  }, [refreshServers]);
+
+  const installedById = useMemo(() => new Map(servers.map((s) => [s.server.id, s])), [servers]);
+
+  const upsertServer = (info: McpServerInfo) => {
+    setServers((prev) => {
+      const idx = prev.findIndex((s) => s.server.id === info.server.id);
+      if (idx === -1) return [...prev, info];
+      const next = [...prev];
+      next[idx] = info;
+      return next;
+    });
+  };
+
+  const openInstall = (c: McpCurated) => {
+    setInstallToken("");
+    setInstallTarget(c);
+  };
+
+  const doInstall = async () => {
+    if (!installTarget) return;
+    const c = installTarget;
+    if (c.auth === "required" && !installToken.trim()) {
+      setError("This server requires a token.");
+      return;
+    }
+    setBusyId(c.id);
+    setError(null);
+    try {
+      const info = await api.installMcpServer(c.id, installToken.trim() || null);
+      upsertServer(info);
+      setInstallTarget(null);
+      if (info.server.status === "connected") {
+        app.toast(`${c.name} installed — ${info.tools.length} tools available`, "success");
+        setTab("installed");
+      } else if (info.server.status.startsWith("error")) {
+        app.toast(`${c.name}: ${info.server.status}`, "error");
+        setTab("installed");
+      } else {
+        app.toast(`${c.name}: ${info.server.status}`, "info");
+        setTab("installed");
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const reconnect = async (id: string) => {
+    setBusyId(id);
+    setError(null);
+    try {
+      const info = await api.connectMcpServer(id);
+      upsertServer(info);
+      if (info.server.status === "connected") app.toast(`${info.server.name} connected`, "success");
+      else if (info.server.status.startsWith("error")) app.toast(info.server.status, "error");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleEnabled = async (info: McpServerInfo, enabled: boolean) => {
+    setBusyId(info.server.id);
+    try {
+      const updated = await api.setMcpEnabled(info.server.id, enabled);
+      upsertServer(updated);
+      if (enabled && updated.server.status.startsWith("error")) app.toast(updated.server.status, "error");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const removeServer = async (info: McpServerInfo) => {
+    try {
+      await api.removeMcpServer(info.server.id);
+      setServers((prev) => prev.filter((s) => s.server.id !== info.server.id));
+      app.toast(`Removed ${info.server.name}`, "info");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+  };
+
+  const saveToken = async () => {
+    if (!tokenTarget) return;
+    setBusyId(tokenTarget.server.id);
+    try {
+      const updated = await api.setMcpToken(tokenTarget.server.id, tokenDraft.trim());
+      upsertServer(updated);
+      setTokenTarget(null);
+      if (updated.server.status === "connected") app.toast(`${updated.server.name} connected`, "success");
+      else if (updated.server.status.startsWith("error")) app.toast(updated.server.status, "error");
+      else app.toast("Token updated", "success");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const addCustom = async () => {
+    if (!custom.name.trim() || !custom.url.trim()) {
+      setError("Name and URL are required.");
+      return;
+    }
+    setAddingCustom(true);
+    setError(null);
+    try {
+      const info = await api.addCustomMcp({
+        name: custom.name.trim(),
+        url: custom.url.trim(),
+        description: custom.description.trim() || null,
+        token: custom.token.trim() || null,
+      });
+      upsertServer(info);
+      setCustom({ name: "", url: "", description: "", token: "" });
+      if (info.server.status === "connected") app.toast(`${info.server.name} connected — ${info.tools.length} tools`, "success");
+      else if (info.server.status.startsWith("error")) app.toast(info.server.status, "error");
+      setTab("installed");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setAddingCustom(false);
+    }
+  };
+
+  const callTool = async (serverId: string, tool: McpTool) => {
+    const key = `${serverId}:${tool.name}`;
+    const raw = toolArgs[key] ?? "{}";
+    setCallingTool(key);
+    try {
+      const result = await api.callMcpTool(serverId, tool.name, raw);
+      setToolResult((prev) => ({ ...prev, [key]: { ok: true, text: result } }));
+    } catch (e) {
+      setToolResult((prev) => ({ ...prev, [key]: { ok: false, text: errorMessage(e) } }));
+    } finally {
+      setCallingTool(null);
+    }
+  };
+
+  const applyToOpencode = async () => {
+    setApplying(true);
+    setApplyResult(null);
+    try {
+      const result = await api.applyMcpToOpencode();
+      setApplyResult(result);
+      app.toast(`OpenCode config updated (${result.servers.length} servers)`, "success");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1>MCP marketplace</h1>
+          <p>
+            One-tap remote MCP servers over Streamable HTTP. Tokens are stored in the system keyring, never in the
+            database. No local server processes are launched.
+          </p>
+        </div>
+        <div className="tabs">
+          <button type="button" className={`tab ${tab === "marketplace" ? "active" : ""}`} onClick={() => setTab("marketplace")}>
+            <Store size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
+            Marketplace
+          </button>
+          <button type="button" className={`tab ${tab === "installed" ? "active" : ""}`} onClick={() => setTab("installed")}>
+            <Plug size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
+            Installed ({servers.length})
+          </button>
+          <button type="button" className={`tab ${tab === "custom" ? "active" : ""}`} onClick={() => setTab("custom")}>
+            <Plus size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
+            Custom
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="banner error" style={{ marginBottom: 14 }}>
+          <AlertTriangle size={14} />
+          <span className="grow">{error}</span>
+          <button type="button" className="btn ghost sm" onClick={() => setError(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {tab === "marketplace" && (
+        <div className="mcp-grid">
+          {curated.map((c) => {
+            const installed = installedById.get(c.id);
+            const busy = busyId === c.id;
+            return (
+              <div className="mcp-card" key={c.id}>
+                <div className="row">
+                  <h3 className="grow">{c.name}</h3>
+                  <span className="badge purple">{c.category}</span>
+                </div>
+                <div className="row wrap">
+                  <span className="badge">{c.publisher}</span>
+                  <span className={`badge ${c.auth === "required" ? "yellow" : c.auth === "optional" ? "cyan" : "green"}`}>
+                    {authLabel(c.auth)}
+                  </span>
+                  {installed && (
+                    <span className={`badge ${installed.server.status === "connected" ? "green" : installed.server.status.startsWith("error") ? "red" : "yellow"}`}>
+                      {installed.server.status === "connected" ? "Installed" : installed.server.status.startsWith("error") ? "Installed · error" : "Installed"}
+                    </span>
+                  )}
+                </div>
+                <p>{c.description}</p>
+                <div className="small muted mono truncate" title={c.url}>{c.url}</div>
+                <div className="mcp-foot">
+                  {installed ? (
+                    <>
+                      <button type="button" className="btn sm grow" onClick={() => setTab("installed")}>
+                        Manage
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() => void reconnect(c.id)}
+                      >
+                        <RefreshCw size={12} className={busy ? "spin" : ""} /> Reconnect
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn primary sm grow"
+                      disabled={busy}
+                      onClick={() => openInstall(c)}
+                    >
+                      {busy ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
+                      {busy ? "Installing…" : "Install"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {tab === "installed" && (
+        <div className="mcp-installed">
+          <div className="row wrap">
+            <button type="button" className="btn" onClick={() => void applyToOpencode()} disabled={applying}>
+              {applying ? <Loader2 size={14} className="spin" /> : <Settings2 size={14} />}
+              Apply enabled servers to OpenCode config
+            </button>
+            <button type="button" className="btn ghost" onClick={() => void refreshServers()}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+            <span className="small muted">
+              Writes <span className="mono">~/.config/opencode/opencode.json</span> (with a backup) so OpenCode agents can use the same servers.
+            </span>
+          </div>
+          {applyResult && (
+            <div className="banner success">
+              <CheckCircle2 size={14} />
+              <span className="grow">
+                Updated <span className="mono">{applyResult.path}</span> with {applyResult.servers.length} server
+                {applyResult.servers.length === 1 ? "" : "s"}
+                {applyResult.backup ? ` · backup: ${applyResult.backup}` : ""}
+              </span>
+            </div>
+          )}
+          {servers.length === 0 && (
+            <div className="card empty-state" style={{ padding: 36 }}>
+              <Server size={30} style={{ color: "var(--accent)" }} />
+              <h3>No MCP servers installed</h3>
+              <p>Install one from the Marketplace tab, or add your own Streamable HTTP endpoint in Custom.</p>
+              <button type="button" className="btn primary sm" onClick={() => setTab("marketplace")}>
+                Browse marketplace
+              </button>
+            </div>
+          )}
+          {servers.map((info) => {
+            const s = info.server;
+            const busy = busyId === s.id;
+            return (
+              <div className="mcp-server" key={s.id}>
+                <div className="mcp-server-head">
+                  <Server size={16} style={{ color: "var(--accent-2)" }} />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <strong>{s.name}</strong>
+                      <span className="badge">{s.publisher}</span>
+                      {info.has_token && <span className="badge cyan"><KeyRound size={10} /> token stored</span>}
+                    </div>
+                    <div className="small muted mono truncate" style={{ maxWidth: 520 }} title={s.url}>{s.url}</div>
+                  </div>
+                  <span className="grow" />
+                  <StatusBadge status={s.status} />
+                  <button
+                    type="button"
+                    className={`switch ${s.enabled ? "on" : ""}`}
+                    disabled={busy}
+                    onClick={() => void toggleEnabled(info, !s.enabled)}
+                    title={s.enabled ? "Disable server" : "Enable & connect"}
+                    aria-label="Toggle server"
+                  />
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => void reconnect(s.id)}>
+                    <RefreshCw size={12} className={busy ? "spin" : ""} /> Reconnect
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setTokenTarget(info);
+                      setTokenDraft("");
+                    }}
+                  >
+                    <KeyRound size={12} /> Token
+                  </button>
+                  <button type="button" className="btn ghost icon sm" title="Remove server" onClick={() => void removeServer(info)}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                {s.status.startsWith("error") && (
+                  <div className="mcp-server-body" style={{ paddingTop: 0 }}>
+                    <div className="banner error small">
+                      <AlertTriangle size={13} />
+                      <span className="grow">{s.status.replace(/^error:\s*/, "")}</span>
+                    </div>
+                  </div>
+                )}
+                <div className="mcp-server-body">
+                  {s.description && <div className="small muted">{s.description}</div>}
+                  {info.tools.length === 0 ? (
+                    <div className="small muted">
+                      {s.status === "connected" ? "This server exposes no tools." : "Connect the server to list its tools."}
+                    </div>
+                  ) : (
+                    info.tools.map((tool) => {
+                      const key = `${s.id}:${tool.name}`;
+                      const open = expandedTool === key;
+                      const result = toolResult[key];
+                      return (
+                        <div className="tool-row" key={tool.name}>
+                          <div
+                            className="tool-row-head"
+                            onClick={() => setExpandedTool(open ? null : key)}
+                          >
+                            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            <Wrench size={13} style={{ color: "var(--accent-2)" }} />
+                            <span className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>{tool.name}</span>
+                            {tool.read_only && <span className="badge green">read-only</span>}
+                            <span className="small muted truncate grow">{tool.description}</span>
+                          </div>
+                          {open && (
+                            <div className="tool-row-body">
+                              {tool.description && <div className="small" style={{ color: "var(--text-soft)" }}>{tool.description}</div>}
+                              <div className="small muted">Input schema</div>
+                              <pre className="tool-schema">{prettyJson(tool.schema)}</pre>
+                              <div className="small muted">Arguments (JSON object)</div>
+                              <textarea
+                                className="textarea mono"
+                                style={{ minHeight: 64, fontSize: 12 }}
+                                value={toolArgs[key] ?? "{}"}
+                                onChange={(e) => setToolArgs((prev) => ({ ...prev, [key]: e.target.value }))}
+                                spellCheck={false}
+                              />
+                              <div className="row">
+                                <button
+                                  type="button"
+                                  className="btn primary sm"
+                                  disabled={callingTool === key || s.status !== "connected"}
+                                  onClick={() => void callTool(s.id, tool)}
+                                >
+                                  {callingTool === key ? <Loader2 size={12} className="spin" /> : <Wrench size={12} />}
+                                  {callingTool === key ? "Calling…" : "Call tool"}
+                                </button>
+                                <span className="small muted">Calls go directly from Nivora to the server.</span>
+                              </div>
+                              {result && (
+                                <>
+                                  <div className="small muted">Result</div>
+                                  <pre className="tool-result" style={result.ok ? undefined : { color: "#fca5a5" }}>{result.text}</pre>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {tab === "custom" && (
+        <div className="card" style={{ maxWidth: 620, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>Add a custom MCP server</div>
+            <div className="small muted">
+              Any remote Streamable HTTP MCP endpoint. HTTPS is required except for localhost.
+            </div>
+          </div>
+          <div className="field">
+            <label>Name</label>
+            <input
+              className="input"
+              placeholder="My internal tools"
+              value={custom.name}
+              onChange={(e) => setCustom({ ...custom, name: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Server URL</label>
+            <input
+              className="input mono"
+              placeholder="https://mcp.example.com/mcp"
+              value={custom.url}
+              onChange={(e) => setCustom({ ...custom, url: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Description (optional)</label>
+            <input
+              className="input"
+              placeholder="What does this server provide?"
+              value={custom.description}
+              onChange={(e) => setCustom({ ...custom, description: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>Bearer token (optional, stored in the system keyring)</label>
+            <input
+              className="input"
+              type="password"
+              placeholder="Leave empty if the server needs no auth"
+              value={custom.token}
+              onChange={(e) => setCustom({ ...custom, token: e.target.value })}
+            />
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => void addCustom()}
+              disabled={addingCustom || !custom.name.trim() || !custom.url.trim()}
+            >
+              {addingCustom ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
+              {addingCustom ? "Connecting…" : "Add & connect"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {installTarget && (
+        <Modal
+          title={`Install ${installTarget.name}`}
+          onClose={() => busyId === null && setInstallTarget(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setInstallTarget(null)} disabled={busyId !== null}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void doInstall()}
+                disabled={busyId !== null || (installTarget.auth === "required" && !installToken.trim())}
+              >
+                {busyId ? <Loader2 size={14} className="spin" /> : <Plug size={14} />}
+                {busyId ? "Installing…" : "Install & connect"}
+              </button>
+            </>
+          }
+        >
+          <p className="small" style={{ marginTop: 0, color: "var(--text-soft)" }}>{installTarget.description}</p>
+          <div className="ai-context-chip" style={{ marginBottom: 10 }}>
+            <span className="mono">{installTarget.url}</span>
+          </div>
+          {installTarget.auth === "none" ? (
+            <div className="banner info small">This server needs no credentials.</div>
+          ) : (
+            <div className="field">
+              <label>
+                {installTarget.auth === "required" ? "Access token (required)" : "Access token (optional)"} — stored in the system keyring
+              </label>
+              <input
+                className="input"
+                type="password"
+                placeholder={installTarget.token_hint || "Token"}
+                value={installToken}
+                onChange={(e) => setInstallToken(e.target.value)}
+                autoFocus
+              />
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {tokenTarget && (
+        <Modal
+          title={`Token for ${tokenTarget.server.name}`}
+          onClose={() => setTokenTarget(null)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setTokenTarget(null)}>Cancel</button>
+              <button type="button" className="btn primary" onClick={() => void saveToken()} disabled={busyId !== null}>
+                {busyId !== null ? <Loader2 size={14} className="spin" /> : <KeyRound size={14} />}
+                Save & reconnect
+              </button>
+            </>
+          }
+        >
+          <p className="small" style={{ marginTop: 0, color: "var(--text-soft)" }}>
+            {tokenTarget.has_token
+              ? "A token is already stored. Enter a new token to replace it, or save an empty field to remove it."
+              : "Enter a bearer token for this server. It is stored in the Linux Secret Service keyring."}
+          </p>
+          <input
+            className="input"
+            type="password"
+            placeholder={tokenTarget.has_token ? "New token (or leave empty to remove)" : "Token"}
+            value={tokenDraft}
+            onChange={(e) => setTokenDraft(e.target.value)}
+            autoFocus
+          />
+        </Modal>
+      )}
+    </div>
+  );
+}

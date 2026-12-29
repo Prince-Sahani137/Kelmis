@@ -1,0 +1,38 @@
+import { useApp, type PageId } from "../lib/ctx";
+import { MiniPlayer } from "./MiniPlayer";
+import { PAGES, QuickSwitcher } from "./QuickSwitcher";
+import { WorkspacePicker } from "./WorkspacePicker";
+
+export function TopBar({ page }: { page: PageId }) {
+  const { activeProject, providers, navigate } = useApp();
+  const info = PAGES.find((p) => p.id === page);
+  // newbie check: is there any AI we can actually talk to?
+  const hasAI = providers.some((p) => p.enabled && (p.has_key || !p.requires_key));
+
+  return (
+    <>
+      <header className="topbar">
+        <div className="topbar-heading">
+          <div className="topbar-title">{info?.label}</div>
+          <div className="topbar-hint">{info?.hint}</div>
+        </div>
+        <div className="topbar-spacer" />
+        <QuickSwitcher />
+        <WorkspacePicker />
+        <MiniPlayer />
+      </header>
+      {/* little nudge for first timers, dips once you're set up */}
+      {page !== "settings" && !hasAI && (
+        <div className="setup-tip">
+          <span>No AI connected yet. Add a provider to start chatting.</span>
+          <button type="button" className="btn sm primary" onClick={() => navigate("settings")}>Open Settings</button>
+        </div>
+      )}
+      {page !== "settings" && hasAI && !activeProject && (
+        <div className="setup-tip">
+          <span>Pick a workspace folder (top right) so the editor, Git and agents have something to work on.</span>
+        </div>
+      )}
+    </>
+  );
+}
