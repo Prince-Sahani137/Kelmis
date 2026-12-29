@@ -206,6 +206,7 @@ pub fn start_terminal(
     cmd.cwd(&cwd_path);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    cmd.env("NIVORA_PANE", "1"); // lets your rc file skip the flex banner
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start shell: {e}"))?;
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0);

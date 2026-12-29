@@ -6,6 +6,7 @@ import { Approvals } from "./components/Approvals";
 import { TasksPage } from "./pages/TasksPage";
 import { TerminalPage } from "./pages/TerminalPage";
 import { Sidebar } from "./components/Sidebar";
+import { MiniPlayer } from "./components/MiniPlayer";
 import { TopBar } from "./components/TopBar";
 import { ChatPage } from "./pages/ChatPage";
 import { AgentsPage } from "./pages/AgentsPage";
@@ -120,6 +121,8 @@ export default function App() {
         if (cancelled) return;
         applyBootstrap(b);
         setReady(true);
+        // pull opencode's model list in the background, no big deal if it isn't installed
+        api.fetchModels("opencode").then(refreshProviders).catch(() => {});
       } catch (e) {
         if (!cancelled) setBootError(errorMessage(e));
       }
@@ -246,6 +249,7 @@ export default function App() {
           {page === "settings" && <SettingsPage />}
           {page === "tasks" && <TasksPage />}
           {page === "terminal" && <TerminalPage />}
+          <footer className="playerbar"><MiniPlayer /></footer>
           <Approvals />
         </div>
       </div>

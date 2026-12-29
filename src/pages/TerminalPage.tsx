@@ -18,7 +18,7 @@ function Pane({ id, onClose }: { id: string; onClose: () => void }) {
 
   useEffect(() => {
     const fail = (e: unknown) => toast(errorMessage(e), "error");
-    const term = new Terminal({ fontFamily: '"Reddit Mono", monospace', fontSize: 12 });
+    const term = new Terminal({ fontFamily: '"Reddit Mono", "JetBrainsMono Nerd Font", "Symbols Nerd Font", monospace', fontSize: 12 });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(box.current!);
@@ -75,9 +75,7 @@ export function TerminalPage() {
 
   const open = async (command: string) => {
     try {
-      const { id } = await invoke<Info>("terminal_start", { projectId, rows: 24, cols: 80 });
-      // typed into your own shell, so your PATH just works and the agent still asks before doing stuff
-      if (command) await invoke("terminal_write", { id, data: `${command}\r` });
+      await invoke<Info>("terminal_start", { projectId, rows: 24, cols: 80, agent: command });
       await load();
     } catch (e) {
       fail(e);

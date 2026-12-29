@@ -1,14 +1,14 @@
 // drag the line between two panels, any of these grids. no extra markup needed
-const GRIDS = ".app-shell, .agents-grid, .git-layout, .editor-layout";
+const GRIDS = ".app-shell, .agents-grid, .git-layout, .editor-layout, .chat-layout, .memory-layout, .music-layout";
 
 function edgeAt(e: PointerEvent) {
   const grid = (e.target as Element).closest?.(GRIDS) as HTMLElement | null;
   if (!grid) return null;
   const cols = getComputedStyle(grid).gridTemplateColumns.split(" ").map(parseFloat);
-  let x = grid.getBoundingClientRect().left;
-  for (let i = 0; i < cols.length - 1; i++) {
-    x += cols[i];
-    if (Math.abs(e.clientX - x) <= 5) return { grid, cols, i };
+  // measure the real panels, gaps and padding were throwing off the old math
+  const boxes = [...grid.children].map((c) => c.getBoundingClientRect());
+  for (let i = 0; i < cols.length - 1 && i < boxes.length - 1; i++) {
+    if (e.clientX >= boxes[i].right - 5 && e.clientX <= boxes[i + 1].left + 5) return { grid, cols, i };
   }
   return null;
 }

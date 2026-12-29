@@ -32,6 +32,12 @@ const SUGGESTIONS = [
   "What are common security mistakes in Tauri apps?",
 ];
 
+// vibe check on the first words only, so "how do I fix this?" stays in chat
+function intent(text: string): "agents" | "terminal" | null {
+  if (/\b(in parallel|side by side|multiple agents)\b/i.test(text)) return "terminal";
+  return /^(please )?(fix|add|implement|refactor|create|build|rename|write tests)\b/i.test(text) ? "agents" : null;
+}
+
 export function ChatPage() {
   const app = useApp();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -107,8 +113,11 @@ export function ChatPage() {
   // aborted request can't overwrite the new one.
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
+    let dead = false;
+    // StrictMode unmounts before listen() resolves, so late ones hang up right away
+    const keep = (off: () => void) => (dead ? off() : void unlisteners.push(off));
     (async () => {
-      unlisteners.push(
+      keep(
         await listen<AiDelta>("ai-delta", (ev) => {
           if (ev.payload.channel !== "chat") return;
           const cur = streamRef.current;
@@ -118,7 +127,7 @@ export function ChatPage() {
           setStreaming(next);
         }),
       );
-      unlisteners.push(
+      keep(
         await listen<AiDone>("ai-done", (ev) => {
           if (ev.payload.channel !== "chat") return;
           const cur = streamRef.current;
@@ -132,7 +141,7 @@ export function ChatPage() {
           void refreshConversations();
         }),
       );
-      unlisteners.push(
+      keep(
         await listen<AiError>("ai-error", (ev) => {
           if (ev.payload.channel !== "chat") return;
           const cur = streamRef.current;
@@ -146,8 +155,7 @@ export function ChatPage() {
     })();
     return () => {
       unlisteners.forEach((u) => u());
-      // late listeners unsubscribe on arrival, otherwise every event shows up twice
-      unlisteners.push = (off) => (off(), 0);
+      dead = true;
     };
   }, [refreshConversations]);
 
@@ -194,6 +202,15 @@ export function ChatPage() {
   const send = async () => {
     const content = input.trim();
     if (!content || anyStreaming) return;
+    // sounds like a job, not a question? hop to the right place. send it again to just chat
+    const target = intent(content);
+    if (target && sessionStorage.getItem("nivora.routed") !== content) {
+      sessionStorage.setItem("nivora.routed", content);
+      if (target === "agents") sessionStorage.setItem("nivora.prompt", content);
+      app.toast(target === "agents" ? "Looks like a coding task, moved it to Agents. Press Start run when ready" : "Opened Agent panes for parallel work", "info");
+      app.navigate(target);
+      return;
+    }
     if (!selection.providerId || !selection.model) {
       setError("Choose a provider and model first (or add one in Settings).");
       return;

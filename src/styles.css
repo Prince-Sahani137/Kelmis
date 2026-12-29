@@ -2225,3 +2225,24 @@ body.resizing iframe { pointer-events: none; }
 .settings-split { display: grid; grid-template-columns: 160px minmax(0, 640px); gap: 16px; }
 .settings-list { display: flex; flex-direction: column; gap: 1px; }
 .settings-split .provider-card { background: none; border: 0; padding: 0; }
+
+/* unslop pass: one grey ramp, hairlines, no box inside a box */
+:root { --border: #2e2f31; --border-soft: #222224; --radius: 5px; --radius-sm: 4px; }
+.page-header h1, .page-header h2 { font-size: 15px; }
+.badge { padding: 0; border: 0; background: none; font-weight: 500; }
+.harness-card, .run-item { background: none; border: 0; border-bottom: 1px solid var(--border-soft); border-radius: 0; padding: 8px 4px; }
+.harness-card.selected { background: var(--panel-2); }
+.agents-grid { gap: 12px; padding: 12px; }
+.run-detail { background: none; border: 0; border-left: 1px solid var(--border-soft); border-radius: 0; }
+.run-detail-prompt { background: none; }
+.event { background: none; border: 0; border-radius: 0; padding: 5px 12px; gap: 8px; }
+.event-stream { gap: 2px; }
+.ev-icon { background: none; width: 16px; height: 16px; }
+.ev-title { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--muted); }
+.keys { max-width: 760px; }
+.keys > div { border-bottom: 1px solid var(--border-soft); }
+.key-row { display: grid; grid-template-columns: 8px 1fr 90px 110px; gap: 10px; align-items: center; width: 100%; padding: 8px 4px; background: none; border: 0; text-align: left; }
+.key-row:hover { background: var(--panel-2); }
+.keys .provider-card { background: none; border: 0; padding: 6px 22px 14px; }
+.playerbar { display: flex; justify-content: center; padding: 3px 12px; border-top: 1px solid var(--border-soft); }
+.playerbar > * { border: 0; background: none; }

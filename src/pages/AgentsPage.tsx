@@ -122,7 +122,8 @@ export function AgentsPage() {
       return {};
     }
   });
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => sessionStorage.getItem("nivora.prompt") ?? "");
+  useEffect(() => sessionStorage.removeItem("nivora.prompt"), [prompt]);
   const [confirm, setConfirm] = useState<{ harness: HarnessInfo; prompt: string; model: string } | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,8 +170,11 @@ export function AgentsPage() {
   // Agent events are streamed live from the Rust side; each run keeps its own event list.
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
+    let dead = false;
+    // StrictMode unmounts before listen() resolves, so late ones hang up right away
+    const keep = (off: () => void) => (dead ? off() : void unlisteners.push(off));
     (async () => {
-      unlisteners.push(
+      keep(
         await listen<AgentEventPayload>("agent-event", (ev) => {
           const { run_id, event } = ev.payload;
           setEventsByRun((prev) => {
@@ -184,7 +188,7 @@ export function AgentsPage() {
           );
         }),
       );
-      unlisteners.push(
+      keep(
         await listen<AgentDonePayload>("agent-done", (ev) => {
           const { run_id, status } = ev.payload;
           setRuns((prev) => prev.map((r) => (r.id === run_id ? { ...r, status, updated: Date.now() } : r)));
@@ -208,8 +212,7 @@ export function AgentsPage() {
     })();
     return () => {
       unlisteners.forEach((u) => u());
-      // late listeners unsubscribe on arrival, otherwise every event shows up twice
-      unlisteners.push = (off) => (off(), 0);
+      dead = true;
     };
   }, []);
 

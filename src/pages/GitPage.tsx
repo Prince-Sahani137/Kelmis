@@ -154,8 +154,11 @@ export function GitPage() {
   // AI review streaming events.
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
+    let dead = false;
+    // StrictMode unmounts before listen() resolves, so late ones hang up right away
+    const keep = (off: () => void) => (dead ? off() : void unlisteners.push(off));
     (async () => {
-      unlisteners.push(
+      keep(
         await listen<AiDelta>("ai-delta", (ev) => {
           if (ev.payload.channel !== "review") return;
           const cur = aiRef.current;
@@ -165,7 +168,7 @@ export function GitPage() {
           setAi(next);
         }),
       );
-      unlisteners.push(
+      keep(
         await listen<AiDone>("ai-done", (ev) => {
           if (ev.payload.channel !== "review") return;
           const cur = aiRef.current;
@@ -175,7 +178,7 @@ export function GitPage() {
           setAi(next);
         }),
       );
-      unlisteners.push(
+      keep(
         await listen<AiError>("ai-error", (ev) => {
           if (ev.payload.channel !== "review") return;
           const cur = aiRef.current;
@@ -188,8 +191,7 @@ export function GitPage() {
     })();
     return () => {
       unlisteners.forEach((u) => u());
-      // late listeners unsubscribe on arrival, otherwise every event shows up twice
-      unlisteners.push = (off) => (off(), 0);
+      dead = true;
     };
   }, []);
 

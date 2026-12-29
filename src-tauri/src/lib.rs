@@ -66,6 +66,9 @@ impl AppState {
         sessions::recover_on_startup(&db);
         terminal::recover_on_startup(&db);
         let http = providers::build_http_client()?;
+        if db.get_provider("opencode").is_none() {
+            db.save_provider("opencode", "OpenCode", "openai", "", true)?;
+        }
         let music = Arc::new(MusicPlayer::new(&db));
         Ok(Self {
             db,
@@ -298,6 +301,11 @@ fn delete_api_key(state: State<'_, AppState>, provider_id: String) -> Result<Pro
 #[tauri::command]
 async fn fetch_models(state: State<'_, AppState>, provider_id: String) -> Result<ProviderInfo, String> {
     let provider = state.db.get_provider(&provider_id).ok_or_else(|| "Provider not found.".to_string())?;
+    if provider.id == "opencode" {
+        let models = opencode_models(state.clone()).await?;
+        state.db.replace_provider_models(&provider_id, &models);
+        return Ok(provider_info(&state, provider));
+    }
     let key = state.secrets.get(&format!("provider:{provider_id}"))?.unwrap_or_default();
     let models = providers::fetch_models(&state.http, &provider, &key).await?;
     state.db.replace_provider_models(&provider_id, &models);
@@ -363,6 +371,51 @@ async fn opencode_models(state: State<'_, AppState>) -> Result<Vec<String>, Stri
         .map_err(|e| format!("Could not list OpenCode models: {e}"))?;
     // only keep "provider/model" lines, anything else is chatter
     Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(String::from).collect())
+}
+
+// chat through the opencode CLI. "plan" agent = it can look but not touch, chat shouldn't edit your files
+async fn opencode_chat(state: &AppState, root: &Path, model: &str, system: &str, history: &[ChatMessage], cancel: Arc<AtomicBool>, on_delta: &mut (dyn FnMut(&str) + Send)) -> Result<providers::StreamOutcome, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let overrides = harness_overrides(&state.db);
+    let bin = agents::resolve_executable(AgentHarness::OpenCode, overrides.get("opencode").map(String::as_str)).ok_or("OpenCode is not installed.")?;
+    let mut prompt = system.to_string();
+    for m in history {
+        prompt.push_str(&format!("\n\n{}: {}", m.role, m.content));
+    }
+    let mut child = tokio::process::Command::new(bin)
+        .args(["run", "--format", "json", "--standalone", "--agent", "plan", "--model", model])
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Could not start OpenCode: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("No stdin for OpenCode.")?;
+    stdin.write_all(prompt.as_bytes()).await.map_err(|e| e.to_string())?;
+    drop(stdin);
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().ok_or("No output from OpenCode.")?).lines();
+    let (mut content, mut error) = (String::new(), String::new());
+    while !cancel.load(Ordering::Relaxed) {
+        // wake up now and then so the stop button works even while it's thinking
+        let Ok(line) = tokio::time::timeout(std::time::Duration::from_millis(200), lines.next_line()).await else { continue };
+        let Some(line) = line.map_err(|e| e.to_string())? else { break };
+        for ev in agents::parse_agent_line(AgentHarness::OpenCode, &line) {
+            match ev.kind {
+                agents::AgentEventKind::Output => {
+                    content.push_str(&ev.text);
+                    on_delta(&ev.text);
+                }
+                agents::AgentEventKind::Error => error = ev.text,
+                _ => {}
+            }
+        }
+    }
+    let cancelled = cancel.load(Ordering::Relaxed);
+    if content.is_empty() && !error.is_empty() && !cancelled {
+        return Err(error);
+    }
+    Ok(providers::StreamOutcome { content, cancelled })
 }
 
 // chat & conversations
@@ -447,7 +500,7 @@ async fn send_chat(app: AppHandle, state: State<'_, AppState>, request: ChatRequ
     if provider.requires_key && api_key.trim().is_empty() {
         return Err(format!("Add an API key for {} in Settings first.", provider.name));
     }
-    if provider.base_url.trim().is_empty() {
+    if provider.id != "opencode" && provider.base_url.trim().is_empty() {
         return Err(format!("Set a base URL for {} in Settings first.", provider.name));
     }
 
@@ -493,7 +546,12 @@ async fn send_chat(app: AppHandle, state: State<'_, AppState>, request: ChatRequ
         let _ = app_for_delta.emit("ai-delta", AiDelta { request_id: rid_for_delta.clone(), channel: ch_for_delta.clone(), delta: delta.to_string() });
     };
 
-    let result = providers::stream_chat(&state.http, &provider, &api_key, &model, &system, &history, cancel, &mut on_delta).await;
+    let result = if provider.id == "opencode" {
+        let root = project_root(&state, &project_id)?;
+        opencode_chat(&state, &root, &model, &system, &history, cancel, &mut on_delta).await
+    } else {
+        providers::stream_chat(&state.http, &provider, &api_key, &model, &system, &history, cancel, &mut on_delta).await
+    };
     state.cancels.lock().unwrap().remove(&request_id);
 
     match result {
@@ -1179,9 +1237,14 @@ fn terminal_list(state: State<'_, AppState>) -> Vec<terminal::TerminalInfo> {
 }
 
 #[tauri::command]
-fn terminal_start(app: AppHandle, state: State<'_, AppState>, project_id: String, rows: u16, cols: u16) -> Result<terminal::TerminalInfo, String> {
+fn terminal_start(app: AppHandle, state: State<'_, AppState>, project_id: String, rows: u16, cols: u16, agent: Option<String>) -> Result<terminal::TerminalInfo, String> {
+    // agents launch directly, so no shell rc (and no fastfetch jumpscare) in the pane
+    let binary = match agent.as_deref().and_then(AgentHarness::from_id) {
+        Some(h) => Some(agents::resolve_executable(h, harness_overrides(&state.db).get(h.id()).map(String::as_str)).ok_or_else(|| format!("{} is not installed.", h.label()))?.to_string_lossy().into_owned()),
+        None => None,
+    };
     let root = project_root(&state, &project_id)?;
-    terminal::start_terminal(Some(app), state.db.clone(), state.terminals.clone(), &project_id, &root, None, None, Some(rows), Some(cols))
+    terminal::start_terminal(Some(app), state.db.clone(), state.terminals.clone(), &project_id, &root, None, binary.as_deref(), Some(rows), Some(cols))
 }
 
 #[tauri::command]

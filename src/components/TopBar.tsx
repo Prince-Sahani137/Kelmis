@@ -1,5 +1,4 @@
 import { useApp, type PageId } from "../lib/ctx";
-import { MiniPlayer } from "./MiniPlayer";
 import { PAGES, QuickSwitcher } from "./QuickSwitcher";
 import { WorkspacePicker } from "./WorkspacePicker";
 
@@ -19,7 +18,6 @@ export function TopBar({ page }: { page: PageId }) {
         <div className="topbar-spacer" />
         <QuickSwitcher />
         <WorkspacePicker />
-        <MiniPlayer />
       </header>
       {/* little nudge for first timers, dips once you're set up */}
       {page !== "settings" && !hasAI && (
