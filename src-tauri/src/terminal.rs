@@ -1,8 +1,8 @@
 use crate::agents::is_executable_file;
 use crate::db::Database;
 use crate::events;
-use crate::security::{now_ms, redact_secrets, validate_workspace};
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use crate::security::{now_ms, validate_workspace};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
 
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
-const MAX_CHUNK: usize = 16 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TerminalInfo {
@@ -32,7 +31,7 @@ pub struct TerminalInfo {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerminalChunk {
     pub session_id: String,
-    pub data: String,
+    pub data: Vec<u8>, // raw bytes, decoding chunks splits emojis in half (not slay)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,7 +45,7 @@ struct TermSession {
     // Mutex so threads can share the terminal without beefing
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     history: Arc<Mutex<VecDeque<u8>>>,
     terminated: Arc<AtomicBool>,
 }
@@ -75,11 +74,10 @@ impl TerminalManager {
         self.sessions.lock().unwrap().get(id).map(|s| s.info.lock().unwrap().clone())
     }
 
-    pub fn history(&self, id: &str) -> Result<String, String> {
+    pub fn history(&self, id: &str) -> Result<Vec<u8>, String> {
         let session = self.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| "Terminal session not found.".to_string())?;
         let buf = session.history.lock().unwrap();
-        let bytes: Vec<u8> = buf.iter().copied().collect();
-        Ok(String::from_utf8_lossy(&bytes).to_string())
+        Ok(buf.iter().copied().collect())
     }
 
     pub fn write_input(&self, id: &str, data: &str) -> Result<(), String> {
@@ -124,8 +122,11 @@ impl TerminalManager {
                 libc::kill(-pid, libc::SIGTERM);
             }
         }
-        let mut child = session.child.lock().unwrap();
-        let _ = child.kill();
+        // the waiter thread owns the child, we only hold the kill switch. no more deadlock era
+        let _ = session.killer.lock().unwrap().kill();
+        if pid > 0 {
+            crate::agents::schedule_force_kill(pid as u32);
+        }
         Ok(())
     }
 
@@ -134,6 +135,12 @@ impl TerminalManager {
         if session.info.lock().unwrap().state == "running" {
             return Err("Terminate the terminal session before removing it.".into());
         }
+        self.sessions.lock().unwrap().remove(id);
+        Ok(())
+    }
+
+    pub fn close(&self, id: &str) -> Result<(), String> {
+        self.terminate(id)?;
         self.sessions.lock().unwrap().remove(id);
         Ok(())
     }
@@ -199,7 +206,7 @@ pub fn start_terminal(
     cmd.cwd(&cwd_path);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    let child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start shell: {e}"))?;
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start shell: {e}"))?;
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0);
     let reader = pair.master.try_clone_reader().map_err(|e| format!("Could not read PTY: {e}"))?;
@@ -230,7 +237,7 @@ pub fn start_terminal(
         info: Mutex::new(info.clone()),
         master: Mutex::new(pair.master),
         writer: Arc::new(Mutex::new(writer)),
-        child: Arc::new(Mutex::new(child)),
+        killer: Mutex::new(child.clone_killer()),
         history: history.clone(),
         terminated: terminated.clone(),
     });
@@ -239,7 +246,6 @@ pub fn start_terminal(
 
     // Reader thread: PTY reads are blocking, so keep them off the async runtime.
     let app_reader = app.clone();
-    let db_reader = db.clone();
     let info_reader = info.clone();
     let history_reader = history.clone();
     std::thread::spawn(move || {
@@ -251,12 +257,10 @@ pub fn start_terminal(
                 Ok(n) => {
                     let chunk = &buf[..n];
                     push_history(&history_reader, chunk);
-                    let clean = redact_secrets(&String::from_utf8_lossy(chunk));
-                    let capped: String = clean.chars().take(MAX_CHUNK).collect();
+                    // not logged to the db: it grew forever, big yikes
                     if let Some(app) = app_reader.as_ref() {
-                        let _ = tauri::Emitter::emit(app, "terminal-output", TerminalChunk { session_id: info_reader.id.clone(), data: capped.clone() });
+                        let _ = tauri::Emitter::emit(app, "terminal-output", TerminalChunk { session_id: info_reader.id.clone(), data: chunk.to_vec() });
                     }
-                    events::emit(app_reader.as_ref(), &db_reader, "terminal.output", &info_reader.project_id, &info_reader.id, json!({"data": capped}));
                 }
             }
         }
@@ -268,10 +272,8 @@ pub fn start_terminal(
     let manager_wait = manager.clone();
     let id_wait = id.clone();
     let info_wait = info.clone();
-    let child_wait = session.child.clone();
     std::thread::spawn(move || {
         let exit_code = {
-            let mut child = child_wait.lock().unwrap();
             child.wait().ok().and_then(|s| s.exit_code().try_into().ok()).map(|c: i64| c)
         };
         let ended = now_ms();
@@ -351,7 +353,7 @@ mod tests {
         let mut found = false;
         for _ in 0..60 {
             std::thread::sleep(Duration::from_millis(50));
-            if manager.history(&info.id).unwrap().contains("nivora_pty_test") {
+            if String::from_utf8_lossy(&manager.history(&info.id).unwrap()).contains("nivora_pty_test") {
                 found = true;
                 break;
             }

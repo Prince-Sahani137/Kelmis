@@ -18,7 +18,7 @@ const NAV: Array<{ id: PageId; label: string; icon: typeof Bot; group: string }>
   { id: "git", label: "Git", icon: GitBranch, group: "Workspace" },
   { id: "editor", label: "Editor", icon: Code2, group: "Workspace" },
   { id: "tasks", label: "Tasks", icon: ListChecks, group: "Workspace" },
-  { id: "terminal", label: "Terminal", icon: SquareTerminal, group: "Workspace" },
+  { id: "terminal", label: "Agent panes", icon: SquareTerminal, group: "Workspace" },
   { id: "mcp", label: "MCP", icon: Plug, group: "Intelligence" },
   { id: "memory", label: "Memory", icon: Brain, group: "Intelligence" },
   { id: "music", label: "Music", icon: Music2, group: "System" },
@@ -37,7 +37,7 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-mark">N</div>
+        <img className="brand-mark" src="/logo.svg" alt="" />
         <div>
           <div className="brand-name">NIVORA</div>
           <div className="brand-sub">dev studio</div>

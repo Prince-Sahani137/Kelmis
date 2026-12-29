@@ -58,7 +58,7 @@ export function TasksPage() {
       </div>
       {tasks.length === 0 && <p className="muted">No tasks yet. Add one above, you’ll be asked to approve it before it runs.</p>}
       {tasks.map((t) => {
-        const action = t.status === "failed" || t.status === "cancelled" ? "retry" : t.status === "draft" ? "queue" : t.status === "completed" ? "" : "cancel";
+        const action = t.status === "failed" ? "retry" : t.status === "draft" || t.status === "cancelled" ? "queue" : t.status === "completed" ? "" : "cancel";
         return (
           <div key={t.id} className="card line">
             <div className="grow">

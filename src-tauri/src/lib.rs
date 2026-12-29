@@ -47,6 +47,8 @@ pub struct AppState {
     music: Arc<MusicPlayer>,
     preview: Mutex<Option<PreviewServer>>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    sessions: Arc<SessionManager>,
+    terminals: Arc<TerminalManager>,
 }
 
 impl AppState {
@@ -61,6 +63,8 @@ impl AppState {
             .unwrap_or_else(|| PathBuf::from(".nivora"));
         let db = Arc::new(Database::open(&base.join("nivora.db"))?);
         db.recover_interrupted_agent_runs();
+        sessions::recover_on_startup(&db);
+        terminal::recover_on_startup(&db);
         let http = providers::build_http_client()?;
         let music = Arc::new(MusicPlayer::new(&db));
         Ok(Self {
@@ -71,6 +75,8 @@ impl AppState {
             music,
             preview: Mutex::new(None),
             cancels: Mutex::new(HashMap::new()),
+            sessions: Arc::default(),
+            terminals: Arc::default(),
         })
     }
 }
@@ -1148,6 +1154,128 @@ fn delete_agent_run(state: State<'_, AppState>, id: String) {
     state.db.delete_agent_run(&id);
 }
 
+// terminals + tasks. these were never plugged in, the UI was talking to a wall fr
+
+#[tauri::command]
+fn terminal_list(state: State<'_, AppState>) -> Vec<terminal::TerminalInfo> {
+    let mut list = state.terminals.list();
+    list.sort_by_key(|t| t.created); // hashmap order is chaotic, panes would teleport
+    list
+}
+
+#[tauri::command]
+fn terminal_start(app: AppHandle, state: State<'_, AppState>, project_id: String, rows: u16, cols: u16) -> Result<terminal::TerminalInfo, String> {
+    let root = project_root(&state, &project_id)?;
+    terminal::start_terminal(Some(app), state.db.clone(), state.terminals.clone(), &project_id, &root, None, None, Some(rows), Some(cols))
+}
+
+#[tauri::command]
+fn terminal_write(state: State<'_, AppState>, id: String, data: String) -> Result<(), String> {
+    state.terminals.write_input(&id, &data)
+}
+
+#[tauri::command]
+fn terminal_resize(state: State<'_, AppState>, id: String, rows: u16, cols: u16) -> Result<(), String> {
+    state.terminals.resize(&id, rows, cols)
+}
+
+#[tauri::command]
+fn terminal_history(state: State<'_, AppState>, id: String) -> Result<Vec<u8>, String> {
+    state.terminals.history(&id)
+}
+
+#[tauri::command]
+fn terminal_close(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.terminals.close(&id)
+}
+
+#[tauri::command]
+fn task_list(state: State<'_, AppState>, project_id: String) -> Vec<tasks::Task> {
+    tasks::list_tasks(&state.db, Some(&project_id))
+}
+
+#[tauri::command]
+fn task_create(state: State<'_, AppState>, input: tasks::TaskInput) -> Result<tasks::Task, String> {
+    tasks::create_task(&state.db, input)
+}
+
+#[tauri::command]
+fn task_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    tasks::delete_task(&state.db, &id)
+}
+
+#[tauri::command]
+async fn task_action(app: AppHandle, state: State<'_, AppState>, id: String, action: String) -> Result<(), String> {
+    let task = tasks::get_task(&state.db, &id).ok_or("Task not found.")?;
+    match action.as_str() {
+        "queue" => tasks::queue_task(Some(&app), &state.db, &id)?,
+        "retry" => tasks::retry_task(Some(&app), &state.db, &id)?,
+        "cancel" => {
+            if !task.session_id.is_empty() {
+                sessions::stop_session(Some(&app), &state.db, &state.sessions, &task.session_id)?;
+            }
+            tasks::cancel_task(Some(&app), &state.db, &id)?
+        }
+        _ => return Err("Unknown task action.".into()),
+    };
+    Ok(())
+}
+
+#[tauri::command]
+async fn scheduler_tick(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let db = &state.db;
+    for task in tasks::list_tasks(db, None) {
+        // close out tasks whose agent already dipped
+        if task.status == "running" {
+            let end = match sessions::get_session(db, &task.session_id).map(|s| s.state).as_deref() {
+                Some("completed") => Some(("completed", "agent finished")),
+                Some("failed" | "stopped" | "disconnected") | None => Some(("failed", "agent stopped or failed")),
+                _ => None,
+            };
+            if let Some((status, why)) = end {
+                tasks::set_task_status(Some(&app), db, &task.id, status, why)?;
+            }
+        }
+        // denied or expired approvals used to leave tasks stuck forever
+        if task.status == "waiting_approval" {
+            let input = tasks::dispatch_approval_input(&task);
+            let hash = approvals::action_hash(&input);
+            let waiting = approvals::list_pending(db).iter().any(|a| a.action_hash == hash);
+            if !waiting && !approvals::has_approved_action(db, &input) {
+                tasks::set_task_status(Some(&app), db, &task.id, "cancelled", "approval denied or expired")?;
+            }
+        }
+    }
+    let overrides = harness_overrides(db);
+    let found = |id: &str| AgentHarness::from_id(id).is_some_and(|h| agents::resolve_executable(h, overrides.get(h.id()).map(String::as_str)).is_some());
+    tasks::tick_with(Some(&app), db, 3, found, |task| {
+        let request = sessions::SessionRequest {
+            project_id: task.project_id.clone(),
+            workspace: project_root(&state, &task.project_id)?.to_string_lossy().into(),
+            runtime: task.assigned_agent.clone(),
+            model: String::new(),
+            prompt: format!("{}\n\n{}", task.title, task.description),
+            permission_profile: String::new(),
+            mcp_access: String::new(),
+            worktree_id: String::new(),
+            branch: String::new(),
+            metadata: serde_json::json!({ "task_id": task.id }),
+        };
+        sessions::start_session(Some(app.clone()), db.clone(), state.sessions.clone(), &overrides, request).map(|s| s.id)
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn list_approvals(state: State<'_, AppState>) -> Vec<approvals::Approval> {
+    approvals::list_pending(&state.db)
+}
+
+#[tauri::command]
+fn decide_approval(state: State<'_, AppState>, id: String, approve: bool, note: String) -> Result<(), String> {
+    approvals::decide(&state.db, &id, approve, "user", &note).map(|_| ())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new().expect("failed to initialise Nivora state");
@@ -1226,6 +1354,19 @@ pub fn run() {
             list_agent_runs,
             get_agent_run,
             delete_agent_run,
+            terminal_list,
+            terminal_start,
+            terminal_write,
+            terminal_resize,
+            terminal_history,
+            terminal_close,
+            task_list,
+            task_create,
+            task_delete,
+            task_action,
+            scheduler_tick,
+            list_approvals,
+            decide_approval,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Nivora");
@@ -1233,6 +1374,8 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             let state = app_handle.state::<AppState>();
             state.agents.stop_all();
+            state.sessions.stop_all();
+            state.terminals.terminate_all();
             let _ = state.music.stop(&state.db);
         }
     });

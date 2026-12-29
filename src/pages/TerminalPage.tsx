@@ -2,61 +2,99 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { errorMessage } from "../lib/api";
 import { useApp } from "../lib/ctx";
 
-interface Info { id: string; project_id: string; state: string }
-const ROWS = 30;
-const COLS = 110;
+interface Info { id: string; project_id: string }
+const LAUNCH = [["Shell", ""], ["Claude", "claude"], ["Codex", "codex"], ["OpenCode", "opencode"]];
 
-export function TerminalPage() {
-  const { activeProject, toast } = useApp();
+// one pane = one real PTY. it keeps cooking in the backend even when you leave the page
+function Pane({ id, onClose }: { id: string; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
-  const [id, setId] = useState("");
-  const projectId = activeProject?.id;
-  const fail = (e: unknown) => toast(errorMessage(e), "error");
-
-  // hop back into the shell that's already open, if there is one
-  useEffect(() => {
-    setId("");
-    invoke<Info[]>("terminal_list")
-      .then((all) => setId(all.find((t) => t.project_id === projectId && t.state === "running")?.id ?? ""))
-      .catch(fail);
-  }, [projectId]);
+  const [status, setStatus] = useState("idle");
+  const { toast } = useApp();
 
   useEffect(() => {
-    if (!id || !box.current) return;
-    // shortcut: fixed size, add the xterm fit addon if resizing matters
-    const term = new Terminal({ rows: ROWS, cols: COLS, fontFamily: '"Reddit Mono", monospace', fontSize: 13 });
-    term.open(box.current);
-    term.focus();
-    let gone = false;
-    const typing = term.onData((data) => invoke("terminal_write", { id, data }).catch(fail));
-    const stop = listen<{ session_id: string; data: string }>("terminal-output", ({ payload }) => {
-      if (payload.session_id === id) term.write(payload.data);
+    const fail = (e: unknown) => toast(errorMessage(e), "error");
+    const term = new Terminal({ fontFamily: '"Reddit Mono", monospace', fontSize: 12 });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(box.current!);
+    const resize = new ResizeObserver(() => {
+      fit.fit();
+      invoke("terminal_resize", { id, rows: term.rows, cols: term.cols }).catch(() => {});
     });
-    stop.then(() => invoke<string>("terminal_history", { id })).then((old) => !gone && term.write(old)).catch(fail);
+    resize.observe(box.current!);
+    const typing = term.onData((data) => invoke("terminal_write", { id, data }).catch(fail));
+    let quiet = 0;
+    let gone = false;
+    const output = listen<{ session_id: string; data: number[] }>("terminal-output", ({ payload }) => {
+      if (payload.session_id !== id) return;
+      term.write(new Uint8Array(payload.data));
+      // vibe check: bytes flowing = working, 2s of silence = idle
+      setStatus("working");
+      clearTimeout(quiet);
+      quiet = window.setTimeout(() => setStatus("idle"), 2000);
+    });
+    const exit = listen<{ session_id: string }>("terminal-exit", ({ payload }) => payload.session_id === id && setStatus("done"));
+    output.then(() => invoke<number[]>("terminal_history", { id })).then((old) => !gone && term.write(new Uint8Array(old))).catch(fail);
     return () => {
       gone = true;
+      clearTimeout(quiet);
+      resize.disconnect();
       typing.dispose();
-      stop.then((off) => off());
+      output.then((off) => off());
+      exit.then((off) => off());
       term.dispose();
     };
   }, [id]);
 
+  return (
+    <section className="pane">
+      <header>
+        <span className={`dot ${status}`} /> {status}
+        <button type="button" className="btn ghost sm" onClick={onClose}>Close</button>
+      </header>
+      <div className="pane-term" ref={box} />
+    </section>
+  );
+}
+
+export function TerminalPage() {
+  const { activeProject, toast } = useApp();
+  const [panes, setPanes] = useState<Info[]>([]);
+  const projectId = activeProject?.id;
+  const fail = (e: unknown) => toast(errorMessage(e), "error");
+  const load = () => invoke<Info[]>("terminal_list").then((all) => setPanes(all.filter((t) => t.project_id === projectId))).catch(fail);
+
+  useEffect(() => { load(); }, [projectId]);
+
   if (!projectId) return <div className="page muted">Pick a workspace folder first.</div>;
 
-  const open = () => invoke<Info>("terminal_start", { projectId, rows: ROWS, cols: COLS }).then((t) => setId(t.id)).catch(fail);
-  const close = () => invoke("terminal_close", { id }).then(() => setId("")).catch(fail);
+  const open = async (command: string) => {
+    try {
+      const { id } = await invoke<Info>("terminal_start", { projectId, rows: 24, cols: 80 });
+      // typed into your own shell, so your PATH just works and the agent still asks before doing stuff
+      if (command) await invoke("terminal_write", { id, data: `${command}\r` });
+      await load();
+    } catch (e) {
+      fail(e);
+    }
+  };
 
   return (
-    <div className="page">
+    <div className="page panes-page">
       <div className="line">
-        {id ? <button type="button" className="btn danger" onClick={close}>Close terminal</button>
-            : <button type="button" className="btn primary" onClick={open}>Open terminal</button>}
+        {LAUNCH.map(([label, command]) => (
+          <button key={label} type="button" className="btn sm" onClick={() => open(command)}>+ {label}</button>
+        ))}
       </div>
-      {id && <div ref={box} />}
+      {panes.length === 0 && <p className="muted">No panes yet. Open a few and run your agents side by side.</p>}
+      <div className="panes">
+        {panes.map((p) => <Pane key={p.id} id={p.id} onClose={() => invoke("terminal_close", { id: p.id }).then(load).catch(fail)} />)}
+      </div>
     </div>
   );
 }
