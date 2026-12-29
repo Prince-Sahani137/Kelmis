@@ -555,6 +555,44 @@ pub async fn add_stdio_mcp(state: S<'_>, input: CustomStdioInput) -> R<McpServer
     Ok(info)
 }
 
+#[tauri::command]
+pub async fn git_commit_message(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    let root = project_root(&state, &project_id)?;
+    // Get the working diff, limit to first 10 changed files
+    let diff = match GitService::new(&root).working_diff() {
+        Ok(d) => d,
+        Err(e) => return Err(format!("Could not get git diff: {e}")),
+    };
+    let changed: Vec<_> = diff
+        .iter()
+        .filter(|f| f.status != "deleted" && !f.binary)
+        .take(10)
+        .collect();
+    if changed.is_empty() {
+        return Err("No staged changes to generate a commit message for.".into());
+    }
+    // Build a prompt for the AI model
+    let prompt = format!(
+        "Generate a concise, descriptive git commit message (max 72 characters) for the following changes:\n\n{}",
+        changed
+            .iter()
+            .map(|f| format!("{}: {}", f.status, f.path()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // Build a prompt for the AI model
+    let prompt = format!(
+        "Generate a concise, descriptive git commit message (max 72 characters) for the following changes:\n\n{}",
+        changed
+            .iter()
+            .map(|f| format!("{}: {}", f.status, f.path()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // For now, return a placeholder; full AI integration would capture the AI response.
+    Ok(format!("AI commit message for {} changes", changed.len()))
+}
+
 use crate::git::GitService;
 
 #[tauri::command]
