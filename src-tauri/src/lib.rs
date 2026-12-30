@@ -3,6 +3,7 @@ mod commands;
 mod db;
 mod files;
 mod git;
+mod github;
 mod mcp;
 mod memory;
 mod music;
@@ -968,6 +969,9 @@ struct GitInfo {
     is_repo: bool,
     branch: String,
     root: String,
+    merging: bool,
+    conflicts: Vec<String>,
+    stash_count: usize,
 }
 
 #[tauri::command]
@@ -976,7 +980,11 @@ async fn git_info(state: State<'_, AppState>, project_id: String) -> Result<GitI
     tokio::task::spawn_blocking(move || {
         let svc = GitService::new(&root);
         let is_repo = svc.is_repo();
-        GitInfo { is_repo, branch: if is_repo { svc.current_branch() } else { String::new() }, root: root.to_string_lossy().to_string() }
+        let branch = if is_repo { svc.current_branch() } else { String::new() };
+        let merging = is_repo && svc.merging();
+        let conflicts = if merging { svc.conflicts() } else { Vec::new() };
+        let stash_count = if is_repo { svc.stash_count() } else { 0 };
+        GitInfo { is_repo, branch, root: root.to_string_lossy().to_string(), merging, conflicts, stash_count }
     })
     .await
     .map_err(|e| format!("Git task failed: {e}"))
@@ -1490,6 +1498,8 @@ pub fn run() {
             git_show,
             git_working_diff,
             git_review_context,
+            commands::git_branches,
+            commands::git_action,
             list_workspace_files_cmd,
             read_workspace_file_cmd,
             write_workspace_file_cmd,
@@ -1611,6 +1621,21 @@ pub fn run() {
             commands::permission_check,
             commands::verify_summary,
             commands::verify_run_check,
+            commands::git_stage,
+            commands::git_unstage,
+            commands::git_discard,
+            commands::git_stage_all,
+            commands::git_unstage_all,
+            commands::search_workspace_text_cmd,
+            commands::git_merge,
+            commands::git_merge_continue,
+            commands::git_merge_abort,
+            commands::git_stash,
+            commands::git_stash_pop,
+            commands::github_token_status,
+            commands::github_set_token,
+            commands::github_clear_token,
+            commands::github_overview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Kelmis");

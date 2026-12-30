@@ -9,6 +9,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Search,
   ScrollText,
   Server,
   Settings2,
@@ -75,6 +76,11 @@ export function McpPage() {
   const [applying, setApplying] = useState(false);
   const [applyResult, setApplyResult] = useState<McpApplyResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("All");
+  const [onlyInstalled, setOnlyInstalled] = useState(false);
+  const [noAuthOnly, setNoAuthOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<"name" | "publisher" | "category">("name");
 
   const refreshServers = useCallback(async () => {
     try {
@@ -108,6 +114,25 @@ export function McpPage() {
   }, [tab, refreshAudit]);
 
   const installedById = useMemo(() => new Map(servers.map((s) => [s.server.id, s])), [servers]);
+
+  const categories = useMemo(
+    () => ["All", ...Array.from(new Set(curated.map((c) => c.category))).sort()],
+    [curated],
+  );
+  const filteredCurated = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = curated.filter((c) => {
+      if (category !== "All" && c.category !== category) return false;
+      if (onlyInstalled && !installedById.has(c.id)) return false;
+      if (noAuthOnly && c.auth !== "none") return false;
+      if (!q) return true;
+      return `${c.name} ${c.publisher} ${c.category} ${c.description} ${c.url}`.toLowerCase().includes(q);
+    });
+    return [...list].sort((a, b) => {
+      const key = sortBy === "publisher" ? "publisher" : sortBy === "category" ? "category" : "name";
+      return a[key].localeCompare(b[key]) || a.name.localeCompare(b.name);
+    });
+  }, [curated, query, category, onlyInstalled, noAuthOnly, sortBy, installedById]);
 
   const upsertServer = (info: McpServerInfo) => {
     setServers((prev) => {
@@ -355,8 +380,84 @@ export function McpPage() {
       )}
 
       {tab === "marketplace" && (
-        <div className="mcp-grid">
-          {curated.map((c) => {
+        <div className="mcp-marketplace">
+          <div className="mcp-controls">
+            <div className="mcp-search">
+              <Search size={14} />
+              <input
+                className="input"
+                aria-label="Search MCP servers"
+                placeholder="Search MCP servers, publishers, categories…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <div className="mcp-toggles">
+              <button
+                type="button"
+                className={`chip ${onlyInstalled ? "active" : ""}`}
+                onClick={() => setOnlyInstalled((v) => !v)}
+                title="Show only installed servers"
+              >
+                <Plug size={11} /> Installed
+              </button>
+              <button
+                type="button"
+                className={`chip ${noAuthOnly ? "active" : ""}`}
+                onClick={() => setNoAuthOnly((v) => !v)}
+                title="Show servers that need no token"
+              >
+                <KeyRound size={11} /> No auth
+              </button>
+            </div>
+            <select
+              className="input sm mcp-sort"
+              aria-label="Sort servers"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as "name" | "publisher" | "category")}
+            >
+              <option value="name">Sort: Name</option>
+              <option value="publisher">Sort: Publisher</option>
+              <option value="category">Sort: Category</option>
+            </select>
+            <span className="small muted">
+              {filteredCurated.length} of {curated.length} servers
+            </span>
+          </div>
+          <div className="mcp-categories">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={`chip ${category === cat ? "active" : ""}`}
+                onClick={() => setCategory(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+          {filteredCurated.length === 0 && (
+            <div className="card empty-state" style={{ padding: 32 }}>
+              <Search size={26} style={{ color: "var(--accent)" }} />
+              <h3>No servers match</h3>
+              <p>Try another name, publisher or category.</p>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  setQuery("");
+                  setCategory("All");
+                  setOnlyInstalled(false);
+                  setNoAuthOnly(false);
+                  setSortBy("name");
+                }}
+              >
+                Clear filters
+              </button>
+            </div>
+          )}
+          <div className="mcp-grid">
+          {filteredCurated.map((c) => {
             const installed = installedById.get(c.id);
             const busy = busyId === c.id;
             return (
@@ -408,6 +509,7 @@ export function McpPage() {
               </div>
             );
           })}
+          </div>
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { oneDark } from "@codemirror/theme-one-dark";
 import type { Extension } from "@codemirror/state";
@@ -25,6 +25,7 @@ import {
   Search,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -83,6 +84,28 @@ export function EditorPage() {
   const [preview, setPreview] = useState<PreviewInfo | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewKey, setPreviewKey] = useState(0);
+  const [previewOpen, setPreviewOpen] = useState(() => localStorage.getItem("kelmis.preview.open") === "1");
+  const [previewWidth, setPreviewWidth] = useState(() => {
+    const saved = Number(localStorage.getItem("kelmis.preview.width"));
+    return Number.isFinite(saved) && saved >= 20 && saved <= 65 ? saved : 34;
+  });
+  const layoutRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("kelmis.preview.width", String(Math.round(previewWidth)));
+    } catch {
+      // storage unavailable
+    }
+  }, [previewWidth]);
+
+  // Leaving the Editor page stops the local preview server instead of leaving it running in the background.
+  useEffect(
+    () => () => {
+      void api.stopPreview().catch(() => undefined);
+    },
+    [],
+  );
 
   const activeRef = useRef<FileContent | null>(null);
   activeRef.current = activeFile;
@@ -140,6 +163,21 @@ export function EditorPage() {
     }
     void openFile(relative);
   };
+
+  // "Open file" picked from the global search palette (mount or already-open editor).
+  useEffect(() => {
+    if (!projectId) return;
+    const openFromSearch = (path: string | null) => {
+      if (!path) return;
+      sessionStorage.removeItem("kelmis.pendingFile");
+      requestOpen(path);
+    };
+    openFromSearch(sessionStorage.getItem("kelmis.pendingFile"));
+    const onOpen = (e: Event) => openFromSearch((e as CustomEvent<string>).detail);
+    window.addEventListener("kelmis:open-file", onOpen);
+    return () => window.removeEventListener("kelmis:open-file", onOpen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
 
   const save = useCallback(async () => {
     const file = activeRef.current;
@@ -226,6 +264,38 @@ export function EditorPage() {
     setPreview(null);
   };
 
+  const startPreviewDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = layoutRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const startX = e.clientX;
+    const startWidth = previewWidth;
+    const onMove = (ev: PointerEvent) => {
+      const delta = ((startX - ev.clientX) / rect.width) * 100;
+      setPreviewWidth(Math.min(65, Math.max(20, startWidth + delta)));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.classList.remove("resizing");
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const togglePreview = () => {
+    const next = !previewOpen;
+    setPreviewOpen(next);
+    try {
+      localStorage.setItem("kelmis.preview.open", next ? "1" : "");
+    } catch {
+      // storage unavailable
+    }
+    if (!next && preview) void stopPreview();
+  };
+
   const filteredFiles = useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return files;
@@ -250,7 +320,11 @@ export function EditorPage() {
   }
 
   return (
-    <div className="editor-layout">
+    <div
+      ref={layoutRef}
+      className={`editor-layout ${previewOpen ? "with-preview" : ""}`}
+      style={previewOpen ? ({ "--preview-width": `${previewWidth}%` } as CSSProperties) : undefined}
+    >
       <aside className="file-pane">
         <div className="file-pane-head">
           <div className="row">
@@ -357,8 +431,17 @@ export function EditorPage() {
               </button>
             </>
           ) : (
-            <span className="small muted">No file open — pick one from the left.</span>
+            <span className="small muted grow">No file open — pick one from the left.</span>
           )}
+          <button
+            type="button"
+            className={`btn sm ${previewOpen ? "primary" : ""}`}
+            onClick={togglePreview}
+            title={previewOpen ? "Hide live preview" : "Show live preview"}
+          >
+            <Eye size={13} /> Preview
+            {previewOpen && <span className={`preview-dot ${preview ? "live" : ""}`} aria-hidden="true" />}
+          </button>
         </div>
         {error && (
           <div className="banner error" style={{ margin: "8px 12px 0" }}>
@@ -388,7 +471,16 @@ export function EditorPage() {
         </div>
       </section>
 
+      {previewOpen && (
       <section className="preview-pane">
+        <div
+          className="preview-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize preview · double-click to reset"
+          onPointerDown={startPreviewDrag}
+          onDoubleClick={() => setPreviewWidth(34)}
+        />
         <div className="preview-toolbar">
           <Eye size={15} style={{ color: "var(--accent-2)" }} />
           <span style={{ fontWeight: 650, fontSize: 13 }}>Live preview</span>
@@ -422,6 +514,9 @@ export function EditorPage() {
               <Play size={13} /> {previewLoading ? "Starting…" : "Start"}
             </button>
           )}
+          <button type="button" className="btn ghost icon sm preview-close" onClick={togglePreview} title="Close preview" aria-label="Close preview">
+            <X size={13} />
+          </button>
         </div>
         <div className="preview-frame-wrap">
           {preview ? (
@@ -443,6 +538,7 @@ export function EditorPage() {
           )}
         </div>
       </section>
+      )}
 
       {pendingOpen && (
         <Modal

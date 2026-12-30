@@ -1,3 +1,4 @@
+import { Check, Minus, Plus, RotateCcw } from "lucide-react";
 import type { DiffFile } from "../lib/api";
 
 interface DiffViewProps {
@@ -6,6 +7,10 @@ interface DiffViewProps {
   selectedHunk: number | null;
   onSelectFile: (path: string) => void;
   onSelectHunk: (path: string, hunkIndex: number) => void;
+  /** When provided, each file gets stage / unstage / discard buttons (working tree diff only). */
+  onStage?: (path: string) => void;
+  onUnstage?: (path: string) => void;
+  onDiscard?: (file: DiffFile) => void;
 }
 
 function statusColor(status: string): string {
@@ -21,7 +26,7 @@ function statusColor(status: string): string {
   }
 }
 
-export function DiffView({ files, selectedFile, selectedHunk, onSelectFile, onSelectHunk }: DiffViewProps) {
+export function DiffView({ files, selectedFile, selectedHunk, onSelectFile, onSelectHunk, onStage, onUnstage, onDiscard }: DiffViewProps) {
   if (files.length === 0) {
     return (
       <div className="empty-state" style={{ padding: 30 }}>
@@ -45,6 +50,49 @@ export function DiffView({ files, selectedFile, selectedHunk, onSelectFile, onSe
               <span className="diff-file-path grow">
                 {file.old_path && file.old_path !== file.new_path ? `${file.old_path} → ${file.new_path}` : path}
               </span>
+              {onStage && onUnstage && onDiscard && (
+                <span className="diff-file-actions">
+                  {file.staged && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      title="Unstage this file"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUnstage(path);
+                      }}
+                    >
+                      <Minus size={11} /> Unstage
+                    </button>
+                  )}
+                  {file.unstaged && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      title="Stage this file"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onStage(path);
+                      }}
+                    >
+                      {file.status === "untracked" ? <Plus size={11} /> : <Check size={11} />} Stage
+                    </button>
+                  )}
+                  {(file.staged || file.unstaged) && (
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      title={file.status === "untracked" ? "Delete this untracked file" : "Discard changes to this file"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDiscard(file);
+                      }}
+                    >
+                      <RotateCcw size={11} /> Discard
+                    </button>
+                  )}
+                </span>
+              )}
               <span className="diff-stat-add">+{file.additions}</span>
               <span className="diff-stat-del">−{file.deletions}</span>
             </div>

@@ -33,17 +33,41 @@ fn curated(id: &str, name: &str, description: &str, url: &str, publisher: &str, 
 /// Curated remote MCP servers. All Streamable HTTP, all remote — Kelmis only launches local STDIO servers that you explicitly configure,
 /// which keeps the "one-tap install" story from turning into "one-tap arbitrary code execution".
 pub fn curated_servers() -> Vec<McpCurated> {
+    // Remote Streamable HTTP / SSE endpoints. Keep this list to hosted servers so one-click install
+    // never downloads or runs code; local runners go through the Custom STDIO tab.
     vec![
         curated("context7", "Context7", "Up-to-date library documentation and code examples for thousands of packages.", "https://mcp.context7.com/mcp", "Upstash", "optional", "Context7 API key (optional, raises rate limits)", "Documentation"),
         curated("deepwiki", "DeepWiki", "Ask questions about any public GitHub repository and get cited answers.", "https://mcp.deepwiki.com/mcp", "Cognition", "none", "", "Code"),
         curated("microsoft-learn", "Microsoft Learn", "Search official Microsoft, Azure and .NET documentation.", "https://learn.microsoft.com/api/mcp", "Microsoft", "none", "", "Documentation"),
         curated("cloudflare-docs", "Cloudflare Docs", "Search Cloudflare developer documentation for Workers, Pages and more.", "https://docs.mcp.cloudflare.com/mcp", "Cloudflare", "none", "", "Documentation"),
         curated("huggingface", "Hugging Face", "Search models, datasets and Spaces on the Hugging Face Hub.", "https://huggingface.co/mcp", "Hugging Face", "optional", "Hugging Face access token (optional)", "AI"),
-        curated("github", "GitHub", "Issues, pull requests, repositories and code search from GitHub.", "https://api.githubcopilot.com/mcp/", "GitHub", "required", "GitHub fine-grained PAT with repository access", "Developer"),
+        curated("exa", "Exa Search", "Neural web search and page reading for research and current information.", "https://mcp.exa.ai/mcp", "Exa", "optional", "Exa API key (optional, raises limits)", "AI"),
+        curated("firecrawl", "Firecrawl", "Scrape, crawl and search the web, returning clean markdown for the model.", "https://mcp.firecrawl.dev/v1/mcp", "Firecrawl", "required", "Firecrawl API key", "AI"),
+        curated("apify", "Apify", "Run thousands of ready-made web scraping and automation actors.", "https://mcp.apify.com", "Apify", "required", "Apify API token", "Automation"),
+        curated("browserbase", "Browserbase", "Cloud browser sessions for navigating and inspecting live pages.", "https://mcp.browserbase.com/mcp", "Browserbase", "required", "Browserbase API key", "AI"),
+        curated("github", "GitHub", "Issues, pull requests, repositories and code search from GitHub.", "https://api.githubcopilot.com/mcp/", "GitHub", "required", "GitHub fine-grained PAT with repository access", "Code"),
+        curated("postman", "Postman", "Search API collections, workspaces and run API tests.", "https://mcp.postman.com/mcp", "Postman", "required", "Postman API key", "Developer"),
         curated("linear", "Linear", "Search and manage issues, projects and cycles in Linear.", "https://mcp.linear.app/mcp", "Linear", "required", "Linear API key or OAuth access token", "Productivity"),
         curated("notion", "Notion", "Search and read pages and databases in your Notion workspace.", "https://mcp.notion.com/mcp", "Notion", "required", "Notion integration token or OAuth access token", "Productivity"),
-        curated("sentry", "Sentry", "Inspect errors, issues and traces from your Sentry projects.", "https://mcp.sentry.dev/mcp", "Sentry", "required", "Sentry OAuth access token", "Developer"),
+        curated("atlassian", "Atlassian", "Jira issues and Confluence pages for your team workspace.", "https://mcp.atlassian.com/v1/mcp", "Atlassian", "required", "Atlassian API token or OAuth access token", "Productivity"),
+        curated("asana", "Asana", "Search and update projects, tasks and assignments in Asana.", "https://mcp.asana.com/v2/mcp", "Asana", "required", "Asana access token", "Productivity"),
+        curated("intercom", "Intercom", "Look up customer conversations and help desk articles.", "https://mcp.intercom.com/mcp", "Intercom", "required", "Intercom access token", "Support"),
+        curated("sentry", "Sentry", "Inspect errors, issues and traces from your Sentry projects.", "https://mcp.sentry.dev/mcp", "Sentry", "required", "Sentry OAuth access token", "Observability"),
+        curated("grafana", "Grafana", "Query dashboards, alerts and observability data from Grafana.", "https://mcp.grafana.com/mcp", "Grafana", "required", "Grafana service account token", "Observability"),
+        curated("honeycomb", "Honeycomb", "Investigate traces, logs and service health in Honeycomb.", "https://mcp.honeycomb.io/mcp", "Honeycomb", "required", "Honeycomb API key", "Observability"),
+        curated("buildkite", "Buildkite", "Inspect pipelines, builds and CI failures from Buildkite.", "https://mcp.buildkite.com/mcp", "Buildkite", "required", "Buildkite API token", "CI/CD"),
+        curated("vercel", "Vercel", "Manage projects, deployments and logs on Vercel.", "https://mcp.vercel.com", "Vercel", "required", "Vercel access token", "Infrastructure"),
+        curated("netlify", "Netlify", "Inspect sites, deploys and build logs on Netlify.", "https://mcp.netlify.com/mcp", "Netlify", "required", "Netlify personal access token", "Infrastructure"),
+        curated("supabase", "Supabase", "Query projects, tables and logs in your Supabase account.", "https://mcp.supabase.com/mcp", "Supabase", "required", "Supabase personal access token", "Database"),
+        curated("neon", "Neon", "Manage Neon Postgres projects, branches and SQL queries.", "https://mcp.neon.tech/mcp", "Neon", "required", "Neon API key", "Database"),
+        curated("airtable", "Airtable", "Search and update records across Airtable bases.", "https://mcp.airtable.com/mcp", "Airtable", "required", "Airtable personal access token", "Database"),
         curated("stripe", "Stripe", "Explore Stripe documentation and account data.", "https://mcp.stripe.com", "Stripe", "required", "Stripe API key or OAuth access token", "Payments"),
+        curated("paypal", "PayPal", "Inspect transactions, invoices and payments in PayPal.", "https://mcp.paypal.com/mcp", "PayPal", "required", "PayPal OAuth access token", "Payments"),
+        curated("plaid", "Plaid", "Check financial data connections and account health in Plaid.", "https://api.dashboard.plaid.com/mcp/sse", "Plaid", "required", "Plaid API keys or OAuth access token", "Payments"),
+        curated("figma", "Figma", "Read design files, frames and components from Figma.", "https://mcp.figma.com/mcp", "Figma", "required", "Figma personal access token", "Design"),
+        curated("canva", "Canva", "Search, create and update designs in Canva.", "https://mcp.canva.com/mcp", "Canva", "required", "Canva access token", "Design"),
+        curated("dropbox", "Dropbox", "Search and read files in your Dropbox account.", "https://mcp.dropbox.com/mcp", "Dropbox", "required", "Dropbox access token", "Storage"),
+        curated("box", "Box", "Search and read files and folders in Box.", "https://mcp.box.com/mcp", "Box", "required", "Box access token", "Storage"),
     ]
 }
 
@@ -756,7 +780,7 @@ mod tests {
     #[test]
     fn curated_list_is_valid_and_unique() {
         let list = curated_servers();
-        assert!(list.len() >= 8);
+        assert!(list.len() >= 25);
         let mut ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
         ids.sort();
         ids.dedup();

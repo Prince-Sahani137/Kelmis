@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookOpen,
   GitBranch,
+  GitPullRequest,
   History,
   Loader2,
   RefreshCw,
@@ -23,11 +24,13 @@ import {
   type DiffFile,
   type GitCommit,
   type GitInfo,
+  type GithubOverview,
 } from "../lib/api";
 import { useApp } from "../lib/ctx";
 import { useModelSelection } from "../lib/useModelSelection";
 import { formatCommitDate, shortSha } from "../lib/format";
 import { GitActions } from "../components/GitActions";
+import { GithubPanel } from "../components/GithubPanel";
 import { DiffView } from "../components/DiffView";
 import { Markdown } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
@@ -68,6 +71,8 @@ export function GitPage() {
   const [selectedHunk, setSelectedHunk] = useState<number | null>(null);
   const [ai, setAi] = useState<AiState | null>(null);
   const [question, setQuestion] = useState("");
+  const [rightTab, setRightTab] = useState<"ai" | "github">("ai");
+  const [ghStatus, setGhStatus] = useState<{ state: string; prs: number } | null>(null);
   const [selection, setSelection] = useModelSelection(
     app.providers,
     app.defaultProvider,
@@ -77,6 +82,8 @@ export function GitPage() {
 
   const aiRef = useRef<AiState | null>(null);
   aiRef.current = ai;
+  const activeIdRef = useRef(projectId);
+  activeIdRef.current = projectId;
   const aiBodyRef = useRef<HTMLDivElement>(null);
 
   const loadAll = useCallback(
@@ -92,8 +99,19 @@ export function GitPage() {
           setWorkingFiles([]);
           setSelected(null);
           setDetail(null);
+          setGhStatus(null);
           return;
         }
+        // Badge the GitHub tab with CI + open PR count without waiting for the user to click it.
+        void api
+          .githubTokenStatus()
+          .then((auth) => (auth.connected ? api.githubOverview(projectId) : null))
+          .then((o) => {
+            if (activeIdRef.current === projectId) setGhStatus(o ? { state: o.ci_state, prs: o.prs.length } : null);
+          })
+          .catch(() => {
+            if (activeIdRef.current === projectId) setGhStatus(null);
+          });
         const log = await api.gitLog(projectId, 100);
         setCommits(log);
         const working = await api.gitWorkingDiff(projectId);
@@ -125,6 +143,7 @@ export function GitPage() {
     setCommits([]);
     setWorkingFiles([]);
     setAi(null);
+    setGhStatus(null);
     if (projectId) void loadAll(false);
   }, [projectId, loadAll]);
 
@@ -260,6 +279,78 @@ export function GitPage() {
     }
   };
 
+  const fileAction = async (kind: "stage" | "unstage" | "discard", file: DiffFile) => {
+    if (!projectId || !app.activeProject) return;
+    const path = file.new_path || file.old_path;
+    if (kind === "discard") {
+      const ok = await app.confirm({
+        title: file.status === "untracked" ? "Delete untracked file?" : "Discard changes?",
+        message:
+          file.status === "untracked"
+            ? `Delete ${path} permanently? It is not tracked by git.`
+            : `Discard all staged and unstaged changes to ${path}? This cannot be undone.`,
+        confirmLabel: file.status === "untracked" ? "Delete file" : "Discard changes",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      if (kind === "stage") await api.gitStage(projectId, path);
+      else if (kind === "unstage") await api.gitUnstage(projectId, path);
+      else await api.gitDiscard(projectId, path, file.old_path && file.old_path !== path ? file.old_path : null);
+      app.toast(
+        kind === "stage" ? `Staged ${path}` : kind === "unstage" ? `Unstaged ${path}` : `Discarded ${path}`,
+        "success",
+      );
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+    await loadAll(true);
+  };
+
+  const bulkAction = async (kind: "stage" | "unstage") => {
+    if (!projectId) return;
+    try {
+      if (kind === "stage") await api.gitStageAll(projectId);
+      else await api.gitUnstageAll(projectId);
+      app.toast(kind === "stage" ? "Staged all changes" : "Unstaged all changes", "success");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+    await loadAll(true);
+  };
+
+  const handleGithubOverview = useCallback((overview: GithubOverview | null) => {
+    setGhStatus(overview ? { state: overview.ci_state, prs: overview.prs.length } : null);
+  }, []);
+
+  const continueMerge = async () => {
+    if (!projectId) return;
+    try {
+      app.toast(await api.gitMergeContinue(projectId), "success");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+    await loadAll(true);
+  };
+
+  const abortMerge = async () => {
+    if (!projectId) return;
+    const ok = await app.confirm({
+      title: "Abort merge?",
+      message: "The in-progress merge and any conflict resolutions will be discarded.",
+      confirmLabel: "Abort merge",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      app.toast(await api.gitMergeAbort(projectId), "info");
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
+    await loadAll(true);
+  };
+
   if (!app.activeProject) {
     return (
       <div className="page">
@@ -278,6 +369,20 @@ export function GitPage() {
       : `Commit ${shortSha(selected.sha)}`
     : "Nothing selected";
 
+  const stagedFiles = workingFiles.filter((f) => f.staged);
+  const unstagedFiles = workingFiles.filter((f) => f.unstaged);
+  const workingFileActions = {
+    onStage: (path: string) => {
+      const file = workingFiles.find((f) => (f.new_path || f.old_path) === path);
+      if (file) void fileAction("stage", file);
+    },
+    onUnstage: (path: string) => {
+      const file = workingFiles.find((f) => (f.new_path || f.old_path) === path);
+      if (file) void fileAction("unstage", file);
+    },
+    onDiscard: (file: DiffFile) => void fileAction("discard", file),
+  };
+
   return (
     <div className="page no-pad" style={{ padding: "16px 18px" }}>
       <div className="git-layout">
@@ -295,7 +400,11 @@ export function GitPage() {
               projectId={app.activeProject.id}
               branch={info.branch}
               changed={workingFiles.map((f) => f.new_path || f.old_path)}
-              onDone={() => loadAll(false)}
+              staged={workingFiles.filter((f) => f.staged).map((f) => f.new_path || f.old_path)}
+              merging={info.merging}
+              conflicts={info.conflicts}
+              stashCount={info.stash_count}
+              onDone={() => loadAll(true)}
             />
           )}
           <div className="git-col-body">
@@ -362,6 +471,28 @@ export function GitPage() {
                 <span className="grow">{error}</span>
               </div>
             )}
+            {info?.merging && (
+              <div className={`banner ${info.conflicts.length > 0 ? "error" : "info"} merge-banner`}>
+                <AlertTriangle size={15} />
+                <div className="grow">
+                  <strong>Merge in progress.</strong>{" "}
+                  {info.conflicts.length > 0
+                    ? `${info.conflicts.length} conflicted file${info.conflicts.length === 1 ? "" : "s"}: ${info.conflicts.join(", ")}. Edit them, then stage each file.`
+                    : "All conflicts resolved. Continue to finish the merge."}
+                </div>
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={info.conflicts.length > 0}
+                  onClick={() => void continueMerge()}
+                >
+                  Continue
+                </button>
+                <button type="button" className="btn sm danger" onClick={() => void abortMerge()}>
+                  Abort
+                </button>
+              </div>
+            )}
             {selected?.kind === "commit" && detail && (
               <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--border-soft)" }}>
                 <div style={{ fontWeight: 700, fontSize: 14 }}>{detail.commit.subject}</div>
@@ -377,7 +508,7 @@ export function GitPage() {
               </div>
             )}
             {loadingDetail && <div className="small muted" style={{ padding: 14 }}>Loading diff…</div>}
-            {!loadingDetail && selected && (
+            {!loadingDetail && selected && selected.kind === "commit" && (
               <DiffView
                 files={files}
                 selectedFile={selectedFile}
@@ -392,6 +523,66 @@ export function GitPage() {
                 }}
               />
             )}
+            {!loadingDetail && selected?.kind === "working" && (
+              workingFiles.length === 0 ? (
+                <DiffView files={[]} selectedFile={null} selectedHunk={null} onSelectFile={() => undefined} onSelectHunk={() => undefined} />
+              ) : (
+                <>
+                  {stagedFiles.length > 0 && (
+                    <div className="diff-group">
+                      <div className="diff-group-head">
+                        <span className="grow">
+                          Staged changes <span className="badge green">{stagedFiles.length}</span>
+                        </span>
+                        <button type="button" className="btn ghost sm" onClick={() => void bulkAction("unstage")}>
+                          Unstage all
+                        </button>
+                      </div>
+                      <DiffView
+                        files={stagedFiles}
+                        selectedFile={selectedFile}
+                        selectedHunk={selectedHunk}
+                        onSelectFile={(path) => {
+                          setSelectedFile((cur) => (cur === path ? null : path));
+                          setSelectedHunk(null);
+                        }}
+                        onSelectHunk={(path, hi) => {
+                          setSelectedFile(path);
+                          setSelectedHunk((cur) => (cur === hi && selectedFile === path ? null : hi));
+                        }}
+                        {...workingFileActions}
+                      />
+                    </div>
+                  )}
+                  {unstagedFiles.length > 0 && (
+                    <div className="diff-group">
+                      <div className="diff-group-head">
+                        <span className="grow">
+                          Changes <span className="badge yellow">{unstagedFiles.length}</span>
+                        </span>
+                        <button type="button" className="btn ghost sm" onClick={() => void bulkAction("stage")}>
+                          Stage all
+                        </button>
+                      </div>
+                      <DiffView
+                        files={unstagedFiles}
+                        selectedFile={selectedFile}
+                        selectedHunk={selectedHunk}
+                        onSelectFile={(path) => {
+                          setSelectedFile((cur) => (cur === path ? null : path));
+                          setSelectedHunk(null);
+                        }}
+                        onSelectHunk={(path, hi) => {
+                          setSelectedFile(path);
+                          setSelectedHunk((cur) => (cur === hi && selectedFile === path ? null : hi));
+                        }}
+                        {...workingFileActions}
+                      />
+                    </div>
+                  )}
+                </>
+              )
+            )}
             {!selected && !loading && info?.is_repo && (
               <div className="empty-state">
                 <p>Select a commit or the working changes to see the diff.</p>
@@ -401,12 +592,30 @@ export function GitPage() {
         </div>
 
         <div className="git-col">
-          <div className="ai-panel">
-            <div className="git-col-head">
-              <Sparkles size={15} style={{ color: "var(--accent-2)" }} />
-              <span className="grow">AI review & explain</span>
-              {ai?.running && <Loader2 size={14} className="spin" style={{ color: "var(--accent-2)" }} />}
-            </div>
+          <div className="git-col-head git-right-head">
+            <button
+              type="button"
+              className={`tab ${rightTab === "ai" ? "active" : ""}`}
+              onClick={() => setRightTab("ai")}
+            >
+              <Sparkles size={13} /> AI review
+            </button>
+            <button
+              type="button"
+              className={`tab ${rightTab === "github" ? "active" : ""}`}
+              onClick={() => setRightTab("github")}
+            >
+              <GitPullRequest size={13} /> GitHub
+              {ghStatus && ghStatus.state !== "none" && (
+                <span className={`ci-dot ${ghStatus.state}`} title={`CI ${ghStatus.state}`} />
+              )}
+              {ghStatus && ghStatus.prs > 0 && <span className="badge">{ghStatus.prs}</span>}
+            </button>
+            <span className="grow" />
+            {rightTab === "ai" && ai?.running && <Loader2 size={14} className="spin" style={{ color: "var(--accent-2)" }} />}
+          </div>
+          {rightTab === "ai" ? (
+            <div className="ai-panel">
             <div className="ai-panel-body" ref={aiBodyRef}>
               {!ai && (
                 <div className="small muted" style={{ lineHeight: 1.6 }}>
@@ -506,7 +715,10 @@ export function GitPage() {
                 </button>
               </div>
             </div>
-          </div>
+            </div>
+          ) : (
+            <GithubPanel projectId={app.activeProject.id} onOverview={handleGithubOverview} />
+          )}
         </div>
       </div>
     </div>

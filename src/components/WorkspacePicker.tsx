@@ -61,7 +61,7 @@ export function WorkspacePicker() {
   return (
     <div className="workspace-picker" ref={rootRef}>
       <button type="button" className="btn sm" onClick={() => void addWorkspace()} disabled={busy} title="Add workspace folder">
-        <FolderPlus size={13} /> Add
+        <FolderPlus size={13} /> <span className="ws-add-label">Add</span>
       </button>
       <button type="button" className="workspace-btn" onClick={() => setOpenMenu((v) => !v)} title={active?.path ?? "Choose a workspace"}>
         <FolderOpen size={15} style={{ color: "var(--accent-2)", flex: "0 0 auto" }} />

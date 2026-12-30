@@ -195,6 +195,8 @@ export interface DiffFile {
   hunks: DiffHunk[];
   additions: number;
   deletions: number;
+  staged?: boolean;
+  unstaged?: boolean;
 }
 
 export interface CommitDetail {
@@ -207,6 +209,53 @@ export interface GitInfo {
   is_repo: boolean;
   branch: string;
   root: string;
+  merging: boolean;
+  conflicts: string[];
+  stash_count: number;
+}
+
+export interface GithubPr {
+  number: number;
+  title: string;
+  author: string;
+  state: string;
+  draft: boolean;
+  review_state: string;
+  url: string;
+  updated_at: string;
+}
+
+export interface GithubIssue {
+  number: number;
+  title: string;
+  author: string;
+  state: string;
+  labels: string[];
+  comments: number;
+  url: string;
+  updated_at: string;
+}
+
+export interface GithubCheck {
+  name: string;
+  status: string;
+  conclusion: string;
+  url: string;
+}
+
+export interface GithubAuthStatus {
+  connected: boolean;
+  login: string;
+}
+
+export interface GithubOverview {
+  owner: string;
+  repo: string;
+  branch: string;
+  prs: GithubPr[];
+  issues: GithubIssue[];
+  checks: GithubCheck[];
+  ci_state: string;
 }
 
 export interface FileContent {
@@ -222,6 +271,12 @@ export interface FileWriteResult {
   relative: string;
   size: number;
   saved_at: number;
+}
+
+export interface TextMatch {
+  path: string;
+  line: number;
+  text: string;
 }
 
 export interface PreviewInfo {
@@ -833,8 +888,25 @@ export const api = {
     invoke<string>("git_review_context", { projectId, sha, filePath, hunkIndex }),
 
   gitBranches: (projectId: string) => invoke<string[]>("git_branches", { projectId }),
-  gitAction: (projectId: string, action: "commit_push" | "pull" | "switch" | "create", arg = "") =>
+  gitAction: (projectId: string, action: "commit" | "commit_push" | "pull" | "switch" | "create", arg = "") =>
     invoke<string>("git_action", { projectId, action, arg }),
+  gitStage: (projectId: string, filePath: string) => invoke<void>("git_stage", { projectId, filePath }),
+  gitUnstage: (projectId: string, filePath: string) => invoke<void>("git_unstage", { projectId, filePath }),
+  gitDiscard: (projectId: string, filePath: string, oldPath?: string | null) =>
+    invoke<void>("git_discard", { projectId, filePath, oldPath: oldPath ?? null }),
+  gitStageAll: (projectId: string) => invoke<void>("git_stage_all", { projectId }),
+  gitUnstageAll: (projectId: string) => invoke<void>("git_unstage_all", { projectId }),
+  gitMerge: (projectId: string, branch: string) => invoke<string>("git_merge", { projectId, branch }),
+  gitMergeContinue: (projectId: string) => invoke<string>("git_merge_continue", { projectId }),
+  gitMergeAbort: (projectId: string) => invoke<string>("git_merge_abort", { projectId }),
+  gitStash: (projectId: string) => invoke<string>("git_stash", { projectId }),
+  gitStashPop: (projectId: string) => invoke<string>("git_stash_pop", { projectId }),
+
+  // GitHub
+  githubTokenStatus: () => invoke<GithubAuthStatus>("github_token_status"),
+  githubSetToken: (token: string) => invoke<string>("github_set_token", { token }),
+  githubClearToken: () => invoke<void>("github_clear_token"),
+  githubOverview: (projectId: string) => invoke<GithubOverview>("github_overview", { projectId }),
 
   // Editor & preview
   listWorkspaceFiles: (projectId: string) => invoke<string[]>("list_workspace_files_cmd", { projectId }),
@@ -846,6 +918,8 @@ export const api = {
     invoke<FileContent>("create_workspace_file_cmd", { projectId, relative }),
   deleteWorkspaceFile: (projectId: string, relative: string) =>
     invoke<void>("delete_workspace_file_cmd", { projectId, relative }),
+  searchWorkspaceText: (projectId: string, query: string, limit?: number) =>
+    invoke<TextMatch[]>("search_workspace_text_cmd", { projectId, query, limit }),
   startPreview: (projectId: string) => invoke<PreviewInfo>("start_preview", { projectId }),
   stopPreview: () => invoke<void>("stop_preview"),
 

@@ -182,6 +182,53 @@ pub fn list_workspace_files(root: &Path, limit: usize) -> Vec<String> {
     out
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct TextMatch {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+/// Case-insensitive text search across editable workspace files (capped so huge repos stay quick).
+pub fn search_workspace_text(root: &Path, query: &str, limit: usize) -> Vec<TextMatch> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.clamp(1, 200);
+    let mut out = Vec::new();
+    let mut scanned = 0usize;
+    for rel in list_workspace_files(root, 2000) {
+        if out.len() >= limit || scanned > 8 * 1024 * 1024 {
+            break;
+        }
+        let path = root.join(&rel);
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        if meta.len() > 512 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        scanned += bytes.len();
+        let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+        if text.contains('\0') {
+            continue;
+        }
+        for (i, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains(&q) {
+                out.push(TextMatch {
+                    path: rel.clone(),
+                    line: (i + 1) as u32,
+                    text: line.trim().chars().take(160).collect(),
+                });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Validates the raw relative path (rejecting traversal) before producing the display path.
 fn resolve_relative(root: &Path, relative: &str) -> Result<(String, PathBuf), String> {
     let raw = relative.trim();

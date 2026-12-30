@@ -352,19 +352,43 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <div className="card" style={{ marginBottom: 16, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <ShieldCheck size={18} style={{ color: "var(--success)" }} />
-        <div className="grow">
-          <div style={{ fontWeight: 650 }}>Default model</div>
+      <div className="settings-top">
+        <div className="card settings-top-card">
+          <div className="row" style={{ alignItems: "flex-start", gap: 10 }}>
+            <ShieldCheck size={18} style={{ color: "var(--success)", flex: "0 0 auto", marginTop: 2 }} />
+            <div className="grow">
+              <div style={{ fontWeight: 650 }}>Default model</div>
+              <div className="small muted">
+                {defaultProvider && app.defaultModel
+                  ? `${defaultProvider.name} · ${app.defaultModel}`
+                  : "No default model selected yet — pick a provider and model below."}
+              </div>
+            </div>
+          </div>
           <div className="small muted">
-            {defaultProvider && app.defaultModel
-              ? `${defaultProvider.name} · ${app.defaultModel}`
-              : "No default model selected yet — pick a provider and model below."}
+            API keys are stored in the Linux Secret Service (keyring) under <span className="mono">dev.kelmis.desktop</span>.
+            They are never written to the SQLite database or logs. Remote endpoints must use HTTPS.
           </div>
         </div>
-        <div className="small muted" style={{ maxWidth: 460 }}>
-          API keys are stored in the Linux Secret Service (keyring) under <span className="mono">dev.kelmis.desktop</span>.
-          They are never written to the SQLite database or logs. Remote endpoints must use HTTPS.
+        <div className="card settings-top-card">
+          <div className="row wrap" style={{ alignItems: "flex-start", gap: 10 }}>
+            <div className="grow">
+              <div style={{ fontWeight: 700, fontSize: 15 }}>Setup &amp; environment</div>
+              <div className="small muted">
+                {health
+                  ? `${health.ok} checks passed, ${health.warnings} warnings, ${health.failures} failed — see Diagnostics for details and fixes.`
+                  : "Check runtimes, Git, shell, keyring, disk and workspace health."}
+              </div>
+            </div>
+            <div className="row">
+              <button type="button" className="btn sm" onClick={() => app.navigate("diagnostics")}>
+                Open diagnostics
+              </button>
+              <button type="button" className="btn sm ghost" onClick={() => app.navigate("dashboard")}>
+                Telemetry
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -391,25 +415,6 @@ export function SettingsPage() {
         ))}
           </div>
         ))}
-      </div>
-
-      <div className="card" style={{ marginTop: 16, maxWidth: 640 }}>
-        <div className="row wrap">
-          <div className="grow">
-            <div style={{ fontWeight: 700, fontSize: 15 }}>Setup &amp; environment</div>
-            <div className="small muted">
-              {health
-                ? `${health.ok} checks passed, ${health.warnings} warnings, ${health.failures} failed — see Diagnostics for details and fixes.`
-                : "Check runtimes, Git, shell, keyring, disk and workspace health."}
-            </div>
-          </div>
-          <button type="button" className="btn sm" onClick={() => app.navigate("diagnostics")}>
-            Open diagnostics
-          </button>
-          <button type="button" className="btn sm ghost" onClick={() => app.navigate("dashboard")}>
-            Telemetry
-          </button>
-        </div>
       </div>
 
       <div className="card" style={{ marginTop: 16, maxWidth: 640, display: "flex", flexDirection: "column", gap: 10 }}>

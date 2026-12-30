@@ -13,19 +13,24 @@ export function TopBar({ page }: { page: PageId }) {
   return (
     <>
       <header className="topbar">
-        <button type="button" className="btn ghost sm" onClick={() => setPanel("rail")} title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
-          <PanelLeft size={15} />
-        </button>
-        <button type="button" className="btn ghost sm" onClick={() => setPanel("nopanel")} title="Toggle list panel (Ctrl+Shift+B)" aria-label="Toggle list panel">
-          <Columns2 size={15} />
-        </button>
-        <div className="topbar-heading">
-          <div className="topbar-title">{info?.label}</div>
-          <div className="topbar-hint">{info?.hint}</div>
+        <div className="topbar-left">
+          <button type="button" className="btn ghost sm" onClick={() => setPanel("rail")} title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
+            <PanelLeft size={15} />
+          </button>
+          <button type="button" className="btn ghost sm" onClick={() => setPanel("nopanel")} title="Toggle list panel (Ctrl+Shift+B)" aria-label="Toggle list panel">
+            <Columns2 size={15} />
+          </button>
+          <div className="topbar-heading">
+            <div className="topbar-title">{info?.label}</div>
+            <div className="topbar-hint">{info?.hint}</div>
+          </div>
         </div>
-        <div className="topbar-spacer" />
-        <QuickSwitcher />
-        <WorkspacePicker />
+        <div className="topbar-center">
+          <QuickSwitcher />
+        </div>
+        <div className="topbar-right">
+          <WorkspacePicker />
+        </div>
       </header>
       {/* little nudge for first timers, dips once you're set up */}
       {page !== "settings" && !hasAI && (

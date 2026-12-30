@@ -1,7 +1,8 @@
 use crate::security::redact_secrets;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -50,6 +51,10 @@ pub struct DiffFile {
     pub hunks: Vec<DiffHunk>,
     pub additions: u32,
     pub deletions: u32,
+    #[serde(default)]
+    pub staged: bool,
+    #[serde(default)]
+    pub unstaged: bool,
 }
 
 impl DiffFile {
@@ -173,7 +178,7 @@ pub fn parse_unified_diff(text: &str) -> Vec<DiffFile> {
             } else {
                 (rest.to_string(), rest.to_string())
             };
-            current = Some(DiffFile { old_path, new_path, status: "modified".into(), binary: false, hunks: vec![], additions: 0, deletions: 0 });
+            current = Some(DiffFile { old_path, new_path, status: "modified".into(), binary: false, hunks: vec![], additions: 0, deletions: 0, staged: false, unstaged: false });
             continue;
         }
         let Some(file) = current.as_mut() else { continue };
@@ -369,10 +374,21 @@ impl GitService {
             Err(_) => self.git(&["diff", "--no-color", "--no-ext-diff", "--cached"]).unwrap_or_default(),
         };
         let mut files = parse_unified_diff(&patch);
+        let statuses = self
+            .git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            .map(|raw| parse_worktree_status(&raw))
+            .unwrap_or_default();
+        for file in &mut files {
+            if let Some((staged, unstaged)) = statuses.get(file.path()) {
+                file.staged = *staged;
+                file.unstaged = *unstaged;
+            }
+        }
         // New files are listed by name only, so an untracked secret is never sent to an AI review.
         let untracked = self.git(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/"])?;
         for path in untracked.split('\0').filter(|p| !p.is_empty()) {
-            files.push(DiffFile { old_path: path.into(), new_path: path.into(), status: "untracked".into(), binary: false, hunks: vec![], additions: 0, deletions: 0 });
+            let (staged, unstaged) = statuses.get(path).copied().unwrap_or((false, true));
+            files.push(DiffFile { old_path: path.into(), new_path: path.into(), status: "untracked".into(), binary: false, hunks: vec![], additions: 0, deletions: 0, staged, unstaged });
         }
         Ok(files)
     }
@@ -406,24 +422,38 @@ impl GitService {
                     self.git(&["switch", arg])
                 }
             }
+            "commit" => {
+                if self.commit_changes(arg)? {
+                    Ok("Committed.".into())
+                } else {
+                    Ok("Nothing to commit.".into())
+                }
+            }
             "commit_push" => self.commit_and_push(arg),
             _ => Err("Unknown git action.".into()),
         }
     }
 
-    fn commit_and_push(&self, message: &str) -> Result<String, String> {
+    /// Commits staged files, or everything when nothing is staged. Returns false when the tree is clean.
+    fn commit_changes(&self, message: &str) -> Result<bool, String> {
         if self.current_branch() == "HEAD" {
             return Err("You are on a detached HEAD. Create a branch first.".into());
         }
-        let mut committed = false;
-        if !self.git(&["status", "--porcelain"])?.is_empty() {
-            if message.is_empty() {
-                return Err("Write a commit message first.".into());
-            }
-            self.git(&["add", "-A"])?;
-            self.git(&["commit", "-m", message])?;
-            committed = true;
+        if self.git(&["status", "--porcelain"])?.is_empty() {
+            return Ok(false);
         }
+        if message.trim().is_empty() {
+            return Err("Write a commit message first.".into());
+        }
+        if self.git(&["diff", "--cached", "--name-only"])?.trim().is_empty() {
+            self.git(&["add", "-A"])?;
+        }
+        self.git(&["commit", "-m", message])?;
+        Ok(true)
+    }
+
+    fn commit_and_push(&self, message: &str) -> Result<String, String> {
+        let committed = self.commit_changes(message)?;
         let pushed = if self.git(&["rev-parse", "--abbrev-ref", "@{u}"]).is_ok() {
             self.git(&["push"])
         } else {
@@ -442,28 +472,189 @@ impl GitService {
     }
 
     pub fn stage_file(&self, file_path: &str) -> Result<(), String> {
-        self.git(&["update-index", "--add", "--chmod=+x", file_path])?;
-        self.git(&["update-index", "--refresh"])?;
-        Ok(())
+        let arg = safe_rel_path(file_path)?;
+        self.git(&["add", "-A", "--", &arg]).map(|_| ())
     }
 
     pub fn unstage_file(&self, file_path: &str) -> Result<(), String> {
-        self.git(&["reset", "HEAD", "--", file_path])?;
-        Ok(())
+        let arg = safe_rel_path(file_path)?;
+        if self.git(&["rev-parse", "--verify", "HEAD"]).is_ok() {
+            self.git(&["restore", "--staged", "--", &arg]).map(|_| ())
+        } else {
+            // Unborn branch: there is no HEAD to restore from.
+            self.git(&["rm", "--cached", "--ignore-unmatch", "--", &arg]).map(|_| ())
+        }
     }
 
-    pub fn discard_file(&self, file_path: &str) -> Result<(), String> {
-        // Remove the file from the index and restore from HEAD
-        let _ = self.git(&["rm", "--cached", file_path])?;
-        self.git(&["checkout", "--", file_path])?;
-        Ok(())
+    pub fn stage_all(&self) -> Result<(), String> {
+        self.git(&["add", "-A"]).map(|_| ())
     }
 
-    pub fn reset_hard(&self) -> Result<(), String> {
-        // Stage all changes then reset hard
-        let _ = self.git(&["reset", "--hard", "HEAD"])?;
-        Ok(())
+    pub fn unstage_all(&self) -> Result<(), String> {
+        if self.git(&["rev-parse", "--verify", "HEAD"]).is_ok() {
+            self.git(&["restore", "--staged", "--", "."]).map(|_| ())
+        } else {
+            self.git(&["rm", "--cached", "-r", "--ignore-unmatch", "--", "."]).map(|_| ())
+        }
     }
+
+    /// Throws away every change to one file (staged and unstaged). Pass old_path for a rename so both sides restore.
+    pub fn discard_file(&self, file_path: &str, old_path: Option<&str>) -> Result<(), String> {
+        let rel = safe_rel_path(file_path)?;
+        if let Some(old) = old_path.filter(|o| !o.is_empty() && *o != rel) {
+            let old_rel = safe_rel_path(old)?;
+            self.restore_or_remove(&old_rel)?;
+        }
+        self.restore_or_remove(&rel)
+    }
+
+    fn restore_or_remove(&self, rel: &str) -> Result<(), String> {
+        let in_head = self
+            .git(&["ls-tree", "--name-only", "HEAD", "--", rel])
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if in_head {
+            return self.git(&["restore", "--source=HEAD", "--staged", "--worktree", "--", rel]).map(|_| ());
+        }
+        if self.git(&["ls-files", "--error-unmatch", "--", rel]).is_ok() {
+            // Staged new file: drop it from the index and the working tree.
+            return self.git(&["rm", "-f", "--", rel]).map(|_| ());
+        }
+        match std::fs::remove_file(self.root.join(rel)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Could not delete {rel}: {e}")),
+        }
+    }
+
+    pub fn conflicts(&self) -> Vec<String> {
+        self.git(&["diff", "--name-only", "--diff-filter=U"])
+            .map(|raw| raw.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn merging(&self) -> bool {
+        self.git(&["rev-parse", "--verify", "-q", "MERGE_HEAD"]).is_ok()
+    }
+
+    pub fn stash_count(&self) -> usize {
+        self.git(&["stash", "list"]).map(|raw| raw.lines().count()).unwrap_or(0)
+    }
+
+    pub fn merge(&self, branch: &str) -> Result<String, String> {
+        let branch = branch.trim();
+        if branch.is_empty() || branch.starts_with('-') {
+            return Err("Choose a branch to merge.".into());
+        }
+        if branch == self.current_branch() {
+            return Err("That branch is already checked out.".into());
+        }
+        if self.current_branch() == "HEAD" {
+            return Err("Switch to a branch before merging.".into());
+        }
+        if !self.git(&["status", "--porcelain"])?.trim().is_empty() {
+            return Err("Commit or stash your changes before merging.".into());
+        }
+        match self.git(&["merge", "--no-ff", "--no-edit", branch]) {
+            Ok(_) => Ok(format!("Merged {branch}.")),
+            Err(e) => {
+                let conflicts = self.conflicts();
+                if conflicts.is_empty() {
+                    Err(e)
+                } else {
+                    Err(format!(
+                        "Merge conflicts in: {}. Resolve them, stage the files, then finish or abort the merge.",
+                        conflicts.join(", ")
+                    ))
+                }
+            }
+        }
+    }
+
+    pub fn merge_continue(&self) -> Result<String, String> {
+        if !self.merging() {
+            return Err("No merge is in progress.".into());
+        }
+        if !self.conflicts().is_empty() {
+            return Err("Resolve and stage the conflicting files first.".into());
+        }
+        self.git(&["commit", "--no-edit"]).map(|_| "Merge completed.".into())
+    }
+
+    pub fn merge_abort(&self) -> Result<String, String> {
+        if !self.merging() {
+            return Err("No merge is in progress.".into());
+        }
+        self.git(&["merge", "--abort"]).map(|_| "Merge aborted.".into())
+    }
+
+    pub fn stash_push(&self) -> Result<String, String> {
+        if self.git(&["status", "--porcelain"])?.trim().is_empty() {
+            return Err("No changes to stash.".into());
+        }
+        self.git(&["stash", "push", "--include-untracked", "-m", "Kelmis stash"]).map(|_| "Changes stashed.".into())
+    }
+
+    pub fn stash_pop(&self) -> Result<String, String> {
+        if self.stash_count() == 0 {
+            return Err("No stash to pop.".into());
+        }
+        match self.git(&["stash", "pop"]) {
+            Ok(_) => Ok("Stash restored.".into()),
+            Err(e) => {
+                let conflicts = self.conflicts();
+                if conflicts.is_empty() {
+                    Err(e)
+                } else {
+                    // git keeps the stash when pop conflicts, so the work is not lost.
+                    Err(format!(
+                        "Stash conflicts in: {}. Resolve and stage them, then drop the stash.",
+                        conflicts.join(", ")
+                    ))
+                }
+            }
+        }
+    }
+}
+
+fn safe_rel_path(file_path: &str) -> Result<String, String> {
+    let path = Path::new(file_path);
+    let invalid = file_path.trim().is_empty()
+        || file_path.contains('\0')
+        || path.is_absolute()
+        || path.components().any(|c| !matches!(c, Component::Normal(_)));
+    if invalid {
+        return Err("Invalid file path.".into());
+    }
+    Ok(file_path.to_string())
+}
+
+/// Reads `git status --porcelain=v1 -z` into path -> (has staged changes, has unstaged changes).
+fn parse_worktree_status(raw: &str) -> HashMap<String, (bool, bool)> {
+    let mut out = HashMap::new();
+    let mut parts = raw.split('\0');
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let bytes = entry.as_bytes();
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let path = &entry[3..];
+        // Rename/copy entries carry the source path in the next NUL field.
+        if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            let _ = parts.next();
+        }
+        if x == '!' || y == '!' {
+            continue;
+        }
+        if x == '?' && y == '?' {
+            out.insert(path.to_string(), (false, true));
+            continue;
+        }
+        out.insert(path.to_string(), (x != ' ', y != ' '));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -599,5 +790,137 @@ Binary files /dev/null and b/logo.png differ
         assert_eq!(svc.log(10).unwrap().len(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_worktree_status_with_renames_and_untracked() {
+        let raw = "M  staged.rs\0 M dirty.rs\0?? new file.txt\0R  new.rs\0old.rs\0";
+        let parsed = parse_worktree_status(raw);
+        assert_eq!(parsed.get("staged.rs"), Some(&(true, false)));
+        assert_eq!(parsed.get("dirty.rs"), Some(&(false, true)));
+        assert_eq!(parsed.get("new file.txt"), Some(&(false, true)));
+        assert_eq!(parsed.get("new.rs"), Some(&(true, false)));
+        assert!(parse_worktree_status("").is_empty());
+    }
+
+    #[test]
+    fn git_stage_discard_merge_and_stash_work() {
+        let dir = std::env::temp_dir().join(format!("nivora-git-ops-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test User"]);
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "base"]);
+
+        let svc = GitService::new(&dir);
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "fresh\n").unwrap();
+        let working = svc.working_diff().unwrap();
+        let a = working.iter().find(|f| f.path() == "a.txt").unwrap();
+        assert!(!a.staged && a.unstaged);
+        assert!(working.iter().any(|f| f.path() == "new.txt" && f.status == "untracked"));
+
+        svc.stage_file("a.txt").unwrap();
+        let after_stage = svc.working_diff().unwrap();
+        let a = after_stage.iter().find(|f| f.path() == "a.txt").unwrap();
+        assert!(a.staged && !a.unstaged);
+        svc.unstage_file("a.txt").unwrap();
+        assert!(!svc.working_diff().unwrap().iter().find(|f| f.path() == "a.txt").unwrap().staged);
+
+        assert!(svc.discard_file("../escape", None).is_err());
+        svc.discard_file("a.txt", None).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "base\n");
+        svc.discard_file("new.txt", None).unwrap();
+        assert!(!dir.join("new.txt").exists());
+        assert!(svc.working_diff().unwrap().is_empty());
+
+        // Discarding a staged rename restores the old path and removes the new one in one click.
+        run(&["mv", "a.txt", "renamed.txt"]);
+        let rename = svc.working_diff().unwrap();
+        let renamed = rename.iter().find(|f| f.status == "renamed").unwrap();
+        assert_eq!(renamed.old_path, "a.txt");
+        svc.discard_file(&renamed.new_path, Some(&renamed.old_path)).unwrap();
+        assert!(dir.join("a.txt").exists());
+        assert!(!dir.join("renamed.txt").exists());
+        assert!(svc.working_diff().unwrap().is_empty());
+
+        // Stash + pop round trip.
+        std::fs::write(dir.join("a.txt"), "stash me\n").unwrap();
+        svc.stash_push().unwrap();
+        assert_eq!(svc.stash_count(), 1);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "base\n");
+        svc.stash_pop().unwrap();
+        assert_eq!(svc.stash_count(), 0);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "stash me\n");
+        run(&["checkout", "--", "a.txt"]);
+
+        // Clean merge of a side branch.
+        let main = svc.current_branch();
+        svc.action("create", "side").unwrap();
+        std::fs::write(dir.join("side.txt"), "side\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "side"]);
+        svc.action("switch", &main).unwrap();
+        svc.merge("side").unwrap();
+        assert!(dir.join("side.txt").exists());
+
+        // Conflicting merge leaves conflict markers and can be aborted.
+        svc.action("create", "left").unwrap();
+        std::fs::write(dir.join("a.txt"), "left\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "left"]);
+        svc.action("switch", &main).unwrap();
+        std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "main edit"]);
+        let err = svc.merge("left").unwrap_err();
+        assert!(err.contains("conflicts"));
+        assert!(svc.merging());
+        assert_eq!(svc.conflicts(), vec!["a.txt"]);
+        svc.merge_abort().unwrap();
+        assert!(!svc.merging());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "main\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_push_commits_only_staged_files() {
+        let base = std::env::temp_dir().join(format!("nivora-git-staged-{}", uuid::Uuid::new_v4()));
+        let remote = base.join("remote.git");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |dir: &std::path::Path, args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        run(&remote, &["init", "--bare", "-q"]);
+        run(&repo, &["init", "-q"]);
+        run(&repo, &["config", "user.email", "test@example.com"]);
+        run(&repo, &["config", "user.name", "Test User"]);
+        std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "-q", "-m", "base"]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+
+        let svc = GitService::new(&repo);
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "untracked\n").unwrap();
+        svc.stage_file("a.txt").unwrap();
+        svc.commit_and_push("update a").unwrap();
+
+        let committed = svc.git(&["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(committed.trim(), "a.txt");
+        let status = svc.git(&["status", "--porcelain"]).unwrap();
+        assert!(status.contains("?? b.txt"));
+        assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), "untracked\n");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

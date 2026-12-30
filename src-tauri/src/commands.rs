@@ -3,6 +3,7 @@
 //! Paths always come from the saved project, never from the webview.
 use super::*;
 use crate::diagnostics;
+use crate::github;
 use crate::mcp::{self, McpAuditEntry, ServerPermission, ToolPermission};
 use crate::skills::{self, Skill, SkillExecution, SkillInput};
 use crate::telemetry::{self, Metric, TelemetrySummary};
@@ -555,140 +556,145 @@ pub async fn add_stdio_mcp(state: S<'_>, input: CustomStdioInput) -> R<McpServer
     Ok(info)
 }
 
+// ---- Git actions ----
+
 #[tauri::command]
-pub async fn git_commit_message(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+pub async fn git_branches(state: S<'_>, project_id: String) -> R<Vec<String>> {
+    run_git(state.inner(), project_id, |svc| svc.branches()).await
+}
+
+#[tauri::command]
+pub async fn git_action(state: S<'_>, project_id: String, action: String, arg: String) -> R<String> {
+    run_git(state.inner(), project_id, move |svc| svc.action(&action, &arg)).await
+}
+
+async fn run_git<F, T>(state: &AppState, project_id: String, f: F) -> R<T>
+where
+    F: FnOnce(GitService) -> R<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let root = project_root(state, &project_id)?;
+    tokio::task::spawn_blocking(move || f(GitService::new(&root)))
+        .await
+        .map_err(|e| format!("Git task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn git_stage(state: S<'_>, project_id: String, file_path: String) -> R<()> {
+    run_git(state.inner(), project_id, move |svc| svc.stage_file(&file_path)).await
+}
+
+#[tauri::command]
+pub async fn git_unstage(state: S<'_>, project_id: String, file_path: String) -> R<()> {
+    run_git(state.inner(), project_id, move |svc| svc.unstage_file(&file_path)).await
+}
+
+#[tauri::command]
+pub async fn git_discard(state: S<'_>, project_id: String, file_path: String, old_path: Option<String>) -> R<()> {
+    run_git(state.inner(), project_id, move |svc| svc.discard_file(&file_path, old_path.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_stage_all(state: S<'_>, project_id: String) -> R<()> {
+    run_git(state.inner(), project_id, |svc| svc.stage_all()).await
+}
+
+#[tauri::command]
+pub async fn git_unstage_all(state: S<'_>, project_id: String) -> R<()> {
+    run_git(state.inner(), project_id, |svc| svc.unstage_all()).await
+}
+
+#[tauri::command]
+pub async fn git_merge(state: S<'_>, project_id: String, branch: String) -> R<String> {
+    run_git(state.inner(), project_id, move |svc| svc.merge(&branch)).await
+}
+
+#[tauri::command]
+pub async fn git_merge_continue(state: S<'_>, project_id: String) -> R<String> {
+    run_git(state.inner(), project_id, |svc| svc.merge_continue()).await
+}
+
+#[tauri::command]
+pub async fn git_merge_abort(state: S<'_>, project_id: String) -> R<String> {
+    run_git(state.inner(), project_id, |svc| svc.merge_abort()).await
+}
+
+#[tauri::command]
+pub async fn git_stash(state: S<'_>, project_id: String) -> R<String> {
+    run_git(state.inner(), project_id, |svc| svc.stash_push()).await
+}
+
+#[tauri::command]
+pub async fn git_stash_pop(state: S<'_>, project_id: String) -> R<String> {
+    run_git(state.inner(), project_id, |svc| svc.stash_pop()).await
+}
+
+#[tauri::command]
+pub async fn search_workspace_text_cmd(state: S<'_>, project_id: String, query: String, limit: Option<u32>) -> R<Vec<crate::files::TextMatch>> {
     let root = project_root(&state, &project_id)?;
-    // Get the working diff, limit to first 10 changed files
-    let diff = match GitService::new(&root).working_diff() {
-        Ok(d) => d,
-        Err(e) => return Err(format!("Could not get git diff: {e}")),
+    let limit = limit.unwrap_or(60) as usize;
+    tokio::task::spawn_blocking(move || crate::files::search_workspace_text(&root, &query, limit))
+        .await
+        .map_err(|e| format!("Search task failed: {e}"))
+}
+
+// ---- GitHub (token lives in the OS keyring) ----
+
+const GITHUB_TOKEN_KEY: &str = "github_token";
+const GITHUB_LOGIN_KEY: &str = "github_login";
+
+#[derive(serde::Serialize)]
+pub struct GithubAuthStatus {
+    connected: bool,
+    login: String,
+}
+
+#[tauri::command]
+pub fn github_token_status(state: S) -> GithubAuthStatus {
+    let connected = state
+        .secrets
+        .get(GITHUB_TOKEN_KEY)
+        .ok()
+        .flatten()
+        .is_some_and(|t| !t.trim().is_empty());
+    let login = if connected {
+        state.secrets.get(GITHUB_LOGIN_KEY).ok().flatten().unwrap_or_default()
+    } else {
+        String::new()
     };
-    let changed: Vec<_> = diff
-        .iter()
-        .filter(|f| f.status != "deleted" && !f.binary)
-        .take(10)
-        .collect();
-    if changed.is_empty() {
-        return Err("No staged changes to generate a commit message for.".into());
-    }
-    // Build a prompt for the AI model
-    let _prompt = format!(
-        "Generate a concise, descriptive git commit message (max 72 characters) for the following changes:\n\n{}",
-        changed
-            .iter()
-            .map(|f| format!("{}: {}", f.status, f.path()))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    // Build a prompt for the AI model
-    let _prompt = format!(
-        "Generate a concise, descriptive git commit message (max 72 characters) for the following changes:\n\n{}",
-        changed
-            .iter()
-            .map(|f| format!("{}: {}", f.status, f.path()))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    // For now, return a placeholder; full AI integration would capture the AI response.
-    Ok(format!("AI commit message for {} changes", changed.len()))
+    GithubAuthStatus { connected, login }
 }
 
 #[tauri::command]
-pub fn git_merge(state: State<'_, AppState>, project_id: String, branch: String) -> Result<String, String> {
-    let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    // Check if on a branch (not detached HEAD)
-    if svc.current_branch() == "HEAD" {
-        return Err("Cannot merge: you are in detached HEAD state. Create or switch to a branch first.".into());
+pub async fn github_set_token(state: S<'_>, token: String) -> R<String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Enter a GitHub token first.".into());
     }
-    // Check for uncommitted changes
-    let status = svc.git(&["status", "--porcelain"])?;
-    if !status.is_empty() && !status.lines().any(|l| l.starts_with("UU")) {
-        // There are uncommitted changes but no merge in progress
-        // Stash them first or error out
-        if status.lines().any(|l| l.starts_with(" M ") || l.starts_with("??")) {
-            return Err("Cannot merge: you have uncommitted changes. Commit or stash them first.".into());
-        }
+    if token.chars().any(char::is_whitespace) {
+        return Err("GitHub tokens cannot contain spaces.".into());
     }
-    // Attempt the merge
-    let result = svc.git(&["merge", "--no-ff", &branch]);
-    match result {
-        Ok(_) => Ok(format!("Merged branch '{}' successfully.", branch)),
-        Err(e) => {
-            let error_msg = e.to_string();
-            if error_msg.contains("conflict") || error_msg.contains("CONFLICT") {
-                // Merge has conflicts - abort to clean state
-                let _ = svc.git(&["merge", "--abort"]);
-                Err(format!("Merge conflict in branch '{}'. Resolve conflicts manually and run 'git merge --continue'.", branch))
-            } else {
-                Err(format!("Merge failed: {error_msg}"))
-            }
-        }
-    }
+    let login = github::verify_token(&state.http, token).await?;
+    state.secrets.set(GITHUB_TOKEN_KEY, token)?;
+    // The login is only a display label; failing to store it should not break the token itself.
+    let _ = state.secrets.set(GITHUB_LOGIN_KEY, &login);
+    Ok(login)
 }
 
 #[tauri::command]
-pub fn git_stash(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
-    let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    // Check for uncommitted changes
-    let status = svc.git(&["status", "--porcelain"])?;
-    if status.is_empty() {
-        return Err("No changes to stash.".into());
-    }
-    let result = svc.git(&["stash"]);
-    match result {
-        Ok(_) => Ok("Stashed changes successfully.".into()),
-        Err(e) => Err(format!("Stash failed: {e}")),
-    }
+pub fn github_clear_token(state: S) -> R<()> {
+    let _ = state.secrets.delete(GITHUB_LOGIN_KEY);
+    state.secrets.delete(GITHUB_TOKEN_KEY)
 }
 
 #[tauri::command]
-pub fn git_stash_pop(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+pub async fn github_overview(state: S<'_>, project_id: String) -> R<github::GithubOverview> {
     let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    let result = svc.git(&["stash", "pop"]);
-    match result {
-        Ok(_) => Ok("Popped stash successfully.".into()),
-        Err(e) => {
-            // Check if there are conflicts
-            if e.contains("conflict") || e.contains("CONFLICT") {
-                // Abort the stash and indicate conflicts
-                let _ = svc.git(&["stash", "drop"]);
-                Err("Stash pop has conflicts. Resolve conflicts and run 'git stash drop'.".into())
-            } else {
-                Err(format!("Stash pop failed: {e}"))
-            }
-        }
-    }
-}
-
-use crate::git::GitService;
-
-#[tauri::command]
-pub fn git_stage(state: State<'_, AppState>, project_id: String, file_path: String) -> Result<(), String> {
-    let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    svc.stage_file(&file_path)
-}
-
-#[tauri::command]
-pub fn git_unstage(state: State<'_, AppState>, project_id: String, file_path: String) -> Result<(), String> {
-    let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    svc.unstage_file(&file_path)
-}
-
-#[tauri::command]
-pub fn git_discard(state: State<'_, AppState>, project_id: String, file_path: String) -> Result<(), String> {
-    let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    svc.discard_file(&file_path)
-}
-
-#[tauri::command]
-pub fn git_reset_hard(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
-    let root = project_root(&state, &project_id)?;
-    let svc = GitService::new(&root);
-    svc.reset_hard()
+    let token = state
+        .secrets
+        .get(GITHUB_TOKEN_KEY)
+        .map_err(|e| format!("Keyring unavailable: {e}"))?
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "Add a GitHub token first.".to_string())?;
+    github::fetch_overview(&state.http, &root, &token).await
 }

@@ -508,7 +508,7 @@ pub fn execute_skill(
         }
         let ids: Vec<String> = created.iter().map(|t| t.id.clone()).collect();
         let result = json!({"recipe": true, "task_ids": ids, "steps": created.len()});
-        return Ok(record_execution(db.as_ref(), skill_id, project_id, "", "running", result));
+        return Ok(record_execution(db.as_ref(), skill_id, project_id, "", "queued", result));
     }
 
     let prompt_body = skill.manifest.get("prompt").and_then(|p| p.as_str()).unwrap_or("");
