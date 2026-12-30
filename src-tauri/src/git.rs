@@ -72,7 +72,7 @@ pub struct CommitDetail {
 
 pub fn is_valid_commit_sha(sha: &str) -> bool {
     let s = sha.trim();
-    (4..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+    (4..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Parses `git log --pretty=format:%H%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e`.
@@ -338,6 +338,29 @@ impl GitService {
         let n = limit.clamp(1, 500).to_string();
         let raw = self.git(&["log", "--all", "-n", &n, "--date=iso-strict", "--pretty=format:%H%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e"])?;
         Ok(parse_git_log(&raw))
+    }
+
+    pub fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default()
+    }
+
+    /// Moves the working tree to a commit in detached HEAD. The caller snapshots the workspace first.
+    pub fn checkout_commit(&self, sha: &str) -> Result<String, String> {
+        if !is_valid_commit_sha(sha) {
+            return Err("Invalid commit id.".into());
+        }
+        if !self.is_repo() {
+            return Err("This workspace is not a git repository.".into());
+        }
+        let full = self.git(&["rev-parse", "--verify", &format!("{sha}^{{commit}}")])?.trim().to_string();
+        if !is_valid_commit_sha(&full) {
+            return Err("Unknown commit.".into());
+        }
+        if full == self.head() {
+            return Ok(format!("Workspace is already at commit {}.", &full[..7.min(full.len())]));
+        }
+        self.git(&["checkout", "--detach", &full])?;
+        Ok(format!("Workspace moved to commit {} (detached HEAD).", &full[..7.min(full.len())]))
     }
 
     pub fn show(&self, sha: &str) -> Result<CommitDetail, String> {
@@ -670,6 +693,8 @@ mod tests {
         assert_eq!(commits[0].subject, "Add feature");
         assert_eq!(commits[1].subject, "Fix bug");
         assert!(is_valid_commit_sha("abc1234"));
+        assert!(is_valid_commit_sha(&"a".repeat(64)), "SHA-256 repos use 64-char commit ids");
+        assert!(!is_valid_commit_sha(&"a".repeat(65)));
         assert!(!is_valid_commit_sha("abc1234; rm -rf /"));
         assert!(!is_valid_commit_sha("HEAD~1"));
         assert!(parse_git_log("garbage").is_empty());
@@ -789,6 +814,35 @@ Binary files /dev/null and b/logo.png differ
         assert!(svc.action("commit_push", "Add new").unwrap_err().starts_with("Committed"));
         assert_eq!(svc.log(10).unwrap().len(), 3);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkout_commit_moves_worktree_to_older_state() {
+        let dir = std::env::temp_dir().join(format!("nivora-git-checkout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test User"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "first"]);
+        let svc = GitService::new(&dir);
+        let first = svc.log(10).unwrap()[0].sha.clone();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "second"]);
+
+        let message = svc.checkout_commit(&first).unwrap();
+        assert!(message.contains("detached HEAD"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(svc.head(), first);
+        assert!(svc.checkout_commit("not-a-sha").is_err());
+        assert!(svc.checkout_commit(&"f".repeat(40)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -924,3 +978,4 @@ Binary files /dev/null and b/logo.png differ
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+

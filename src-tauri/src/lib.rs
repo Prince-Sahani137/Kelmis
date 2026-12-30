@@ -397,7 +397,8 @@ async fn opencode_models(state: State<'_, AppState>) -> Result<Vec<String>, Stri
 }
 
 // chat through the opencode CLI. "plan" agent = it can look but not touch, chat shouldn't edit your files
-async fn opencode_chat(state: &AppState, root: &Path, model: &str, system: &str, history: &[ChatMessage], cancel: Arc<AtomicBool>, on_delta: &mut (dyn FnMut(&str) + Send)) -> Result<providers::StreamOutcome, String> {
+#[allow(clippy::too_many_arguments)]
+async fn opencode_chat(state: &AppState, root: &Path, model: &str, system: &str, history: &[ChatMessage], cancel: Arc<AtomicBool>, on_delta: &mut (dyn FnMut(&str) + Send), on_activity: &mut (dyn FnMut(usize, &agents::AgentEvent) + Send)) -> Result<providers::StreamOutcome, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let overrides = harness_overrides(&state.db);
     let bin = agents::resolve_executable(AgentHarness::OpenCode, overrides.get("opencode").map(String::as_str)).ok_or("OpenCode is not installed.")?;
@@ -406,7 +407,7 @@ async fn opencode_chat(state: &AppState, root: &Path, model: &str, system: &str,
         prompt.push_str(&format!("\n\n{}: {}", m.role, m.content));
     }
     let mut child = tokio::process::Command::new(bin)
-        .args(["run", "--format", "json", "--standalone", "--agent", "plan", "--model", model])
+        .args(["run", "--format", "json", "--thinking", "--standalone", "--agent", "plan", "--model", model])
         .current_dir(root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -419,6 +420,7 @@ async fn opencode_chat(state: &AppState, root: &Path, model: &str, system: &str,
     drop(stdin);
     let mut lines = tokio::io::BufReader::new(child.stdout.take().ok_or("No output from OpenCode.")?).lines();
     let (mut content, mut error) = (String::new(), String::new());
+    let mut activity_index = 0usize;
     while !cancel.load(Ordering::Relaxed) {
         // wake up now and then so the stop button works even while it's thinking
         let Ok(line) = tokio::time::timeout(std::time::Duration::from_millis(200), lines.next_line()).await else { continue };
@@ -429,8 +431,18 @@ async fn opencode_chat(state: &AppState, root: &Path, model: &str, system: &str,
                     content.push_str(&ev.text);
                     on_delta(&ev.text);
                 }
-                agents::AgentEventKind::Error => error = ev.text,
-                _ => {}
+                agents::AgentEventKind::Info => {}
+                agents::AgentEventKind::Error => {
+                    error = ev.text.clone();
+                    let idx = activity_index;
+                    activity_index += 1;
+                    on_activity(idx, &ev);
+                }
+                _ => {
+                    let idx = activity_index;
+                    activity_index += 1;
+                    on_activity(idx, &ev);
+                }
             }
         }
     }
@@ -448,6 +460,14 @@ struct AiDelta {
     request_id: String,
     channel: String,
     delta: String,
+}
+
+#[derive(Clone, Serialize)]
+struct AiActivity {
+    request_id: String,
+    channel: String,
+    index: usize,
+    event: agents::AgentEvent,
 }
 
 #[derive(Clone, Serialize)]
@@ -568,21 +588,41 @@ async fn send_chat(app: AppHandle, state: State<'_, AppState>, request: ChatRequ
     let mut on_delta = move |delta: &str| {
         let _ = app_for_delta.emit("ai-delta", AiDelta { request_id: rid_for_delta.clone(), channel: ch_for_delta.clone(), delta: delta.to_string() });
     };
+    let activity: Arc<std::sync::Mutex<Vec<agents::AgentEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let act_for_emit = activity.clone();
+    let app_for_activity = app.clone();
+    let rid_for_activity = request_id.clone();
+    let ch_for_activity = channel.clone();
+    let mut on_activity = move |index: usize, ev: &agents::AgentEvent| {
+        {
+            let mut list = act_for_emit.lock().unwrap();
+            if index < list.len() {
+                list[index] = ev.clone();
+            } else if index == list.len() {
+                list.push(ev.clone());
+            }
+        }
+        let _ = app_for_activity.emit(
+            "ai-activity",
+            AiActivity { request_id: rid_for_activity.clone(), channel: ch_for_activity.clone(), index, event: ev.clone() },
+        );
+    };
 
     let result = if provider.id == "opencode" {
         let root = project_root(&state, &project_id)?;
-        opencode_chat(&state, &root, &model, &system, &history, cancel, &mut on_delta).await
+        opencode_chat(&state, &root, &model, &system, &history, cancel, &mut on_delta, &mut on_activity).await
     } else {
-        providers::stream_chat(&state.http, &provider, &api_key, &model, &system, &history, cancel, &mut on_delta).await
+        providers::stream_chat(&state.http, &provider, &api_key, &model, &system, &history, cancel, &mut on_delta, &mut on_activity).await
     };
     state.cancels.lock().unwrap().remove(&request_id);
 
     match result {
         Ok(outcome) => {
+            let activity_items = activity.lock().unwrap().clone();
             let saved = if outcome.content.trim().is_empty() {
                 None
             } else {
-                Some(state.db.add_message(&conversation.id, "assistant", &outcome.content, &provider.id, &model))
+                Some(state.db.add_message_with_activity(&conversation.id, "assistant", &outcome.content, &provider.id, &model, &activity_items))
             };
             if !outcome.content.is_empty() {
                 telemetry::record_metric(&state.db, "chat_response_chars", outcome.content.chars().count() as f64, "chars", "chat", "counter", &provider.id, "", "", "");
@@ -642,7 +682,8 @@ async fn ai_complete(app: AppHandle, state: State<'_, AppState>, request: AiComp
         let _ = app_for_delta.emit("ai-delta", AiDelta { request_id: rid_for_delta.clone(), channel: ch_for_delta.clone(), delta: delta.to_string() });
     };
     let history = vec![ChatMessage { role: "user".into(), content: prompt }];
-    let result = providers::stream_chat(&state.http, &provider, &api_key, &model, &request.system, &history, cancel, &mut on_delta).await;
+    let mut on_activity = |_: usize, _: &agents::AgentEvent| {};
+    let result = providers::stream_chat(&state.http, &provider, &api_key, &model, &request.system, &history, cancel, &mut on_delta, &mut on_activity).await;
     state.cancels.lock().unwrap().remove(&request_id);
     match result {
         Ok(outcome) => {
@@ -969,6 +1010,7 @@ struct GitInfo {
     is_repo: bool,
     branch: String,
     root: String,
+    head: String,
     merging: bool,
     conflicts: Vec<String>,
     stash_count: usize,
@@ -981,10 +1023,11 @@ async fn git_info(state: State<'_, AppState>, project_id: String) -> Result<GitI
         let svc = GitService::new(&root);
         let is_repo = svc.is_repo();
         let branch = if is_repo { svc.current_branch() } else { String::new() };
+        let head = if is_repo { svc.head() } else { String::new() };
         let merging = is_repo && svc.merging();
         let conflicts = if merging { svc.conflicts() } else { Vec::new() };
         let stash_count = if is_repo { svc.stash_count() } else { 0 };
-        GitInfo { is_repo, branch, root: root.to_string_lossy().to_string(), merging, conflicts, stash_count }
+        GitInfo { is_repo, branch, root: root.to_string_lossy().to_string(), head, merging, conflicts, stash_count }
     })
     .await
     .map_err(|e| format!("Git task failed: {e}"))
@@ -1500,6 +1543,7 @@ pub fn run() {
             git_review_context,
             commands::git_branches,
             commands::git_action,
+            commands::git_checkout_commit,
             list_workspace_files_cmd,
             read_workspace_file_cmd,
             write_workspace_file_cmd,

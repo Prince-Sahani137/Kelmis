@@ -5,6 +5,8 @@ import {
   api,
   errorMessage,
   newRequestId,
+  type AgentEvent,
+  type AiActivity,
   type AiDelta,
   type AiDone,
   type AiError,
@@ -14,6 +16,7 @@ import {
 import { useApp } from "../lib/ctx";
 import { useModelSelection } from "../lib/useModelSelection";
 import { relativeTime } from "../lib/format";
+import { Activity } from "../components/Activity";
 import { Markdown } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
 
@@ -21,6 +24,7 @@ interface Streaming {
   requestId: string;
   conversationId: string;
   content: string;
+  activity: AgentEvent[];
   providerId: string;
   model: string;
 }
@@ -123,6 +127,20 @@ export function ChatPage() {
           const cur = streamRef.current;
           if (!cur || cur.requestId !== ev.payload.request_id) return;
           const next = { ...cur, content: cur.content + ev.payload.delta };
+          streamRef.current = next;
+          setStreaming(next);
+        }),
+      );
+      keep(
+        await listen<AiActivity>("ai-activity", (ev) => {
+          if (ev.payload.channel !== "chat") return;
+          const cur = streamRef.current;
+          if (!cur || cur.requestId !== ev.payload.request_id) return;
+          const list = [...cur.activity];
+          if (ev.payload.index < list.length) list[ev.payload.index] = ev.payload.event;
+          else if (ev.payload.index === list.length) list.push(ev.payload.event);
+          else return;
+          const next = { ...cur, activity: list };
           streamRef.current = next;
           setStreaming(next);
         }),
@@ -243,7 +261,7 @@ export function ChatPage() {
       };
       setMessages((prev) => [...prev, tempUser]);
       setInput("");
-      const next: Streaming = { requestId, conversationId: convId, content: "", providerId, model };
+      const next: Streaming = { requestId, conversationId: convId, content: "", activity: [], providerId, model };
       streamRef.current = next;
       setStreaming(next);
       try {
@@ -368,6 +386,7 @@ export function ChatPage() {
                     )}
                     <span>{relativeTime(m.created)}</span>
                   </div>
+                  {!isUser && m.activity && m.activity.length > 0 && <Activity events={m.activity} />}
                   <div className="msg-content">
                     {isUser ? m.content : <Markdown>{m.content}</Markdown>}
                   </div>
@@ -387,6 +406,7 @@ export function ChatPage() {
                   </span>
                   <span>streaming…</span>
                 </div>
+                {activeStreaming.activity.length > 0 && <Activity events={activeStreaming.activity} live />}
                 <div className="msg-content">
                   {activeStreaming.content ? (
                     <>

@@ -1,5 +1,3 @@
-import { Columns2, PanelLeft } from "lucide-react";
-import { setPanel } from "../lib/panels";
 import { useApp, type PageId } from "../lib/ctx";
 import { PAGES, QuickSwitcher } from "./QuickSwitcher";
 import { WorkspacePicker } from "./WorkspacePicker";
@@ -14,12 +12,6 @@ export function TopBar({ page }: { page: PageId }) {
     <>
       <header className="topbar">
         <div className="topbar-left">
-          <button type="button" className="btn ghost sm" onClick={() => setPanel("rail")} title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
-            <PanelLeft size={15} />
-          </button>
-          <button type="button" className="btn ghost sm" onClick={() => setPanel("nopanel")} title="Toggle list panel (Ctrl+Shift+B)" aria-label="Toggle list panel">
-            <Columns2 size={15} />
-          </button>
           <div className="topbar-heading">
             <div className="topbar-title">{info?.label}</div>
             <div className="topbar-hint">{info?.hint}</div>

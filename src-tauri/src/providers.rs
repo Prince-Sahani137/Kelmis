@@ -1,3 +1,4 @@
+use crate::agents::{AgentEvent, AgentEventKind};
 use crate::db::Provider;
 use crate::security::redact_secrets;
 use futures_util::StreamExt;
@@ -259,6 +260,7 @@ pub async fn stream_chat(
     messages: &[ChatMessage],
     cancel: Arc<AtomicBool>,
     on_delta: &mut (dyn FnMut(&str) + Send),
+    on_activity: &mut (dyn FnMut(usize, &AgentEvent) + Send),
 ) -> Result<StreamOutcome, String> {
     require_key(provider, api_key)?;
     if model.trim().is_empty() {
@@ -327,9 +329,10 @@ pub async fn stream_chat(
     let mut buf: Vec<u8> = Vec::new();
     let mut done = false;
     let mut last_data = std::time::Instant::now();
-    let handle_line = |line: &str, content: &mut String, on_delta: &mut (dyn FnMut(&str) + Send)| -> Result<bool, String> {
+    let mut act = ActivityState::new(on_activity);
+    let handle_line = |line: &str, content: &mut String, on_delta: &mut (dyn FnMut(&str) + Send), act: &mut ActivityState| -> Result<bool, String> {
         let Some(data) = line.strip_prefix("data:") else { return Ok(false) };
-        let stop = process_sse_data(kind, data, content, on_delta)?;
+        let stop = process_sse_data(kind, data, content, on_delta, act)?;
         if content.len() > MAX_STREAM_CHARS {
             return Err("The provider response was too long (limit 2,000,000 characters).".into());
         }
@@ -338,6 +341,7 @@ pub async fn stream_chat(
 
     loop {
         if cancel.load(Ordering::Relaxed) {
+            act.flush_thought();
             return Ok(StreamOutcome { content, cancelled: true });
         }
         // Poll in 200ms slices instead of awaiting the stream forever, so Stop still works when a provider goes quiet.
@@ -361,7 +365,7 @@ pub async fn stream_chat(
             let mut line_bytes: Vec<u8> = buf.drain(..=pos).collect();
             line_bytes.pop(); // trailing newline
             let line = String::from_utf8_lossy(&line_bytes);
-            if handle_line(line.trim_end_matches('\r'), &mut content, on_delta)? {
+            if handle_line(line.trim_end_matches('\r'), &mut content, on_delta, &mut act)? {
                 done = true;
                 break;
             }
@@ -373,8 +377,9 @@ pub async fn stream_chat(
     // Some servers skip the trailing newline on the last event, so handle the leftover bytes too.
     if !done && !buf.is_empty() {
         let line = String::from_utf8_lossy(&buf);
-        let _ = handle_line(line.trim_end_matches(['\r', '\n']), &mut content, on_delta)?;
+        let _ = handle_line(line.trim_end_matches(['\r', '\n']), &mut content, on_delta, &mut act)?;
     }
+    act.flush_thought();
     if cancel.load(Ordering::Relaxed) {
         return Ok(StreamOutcome { content, cancelled: true });
     }
@@ -387,6 +392,59 @@ const MAX_STREAM_CHARS: usize = 2_000_000;
 /// How long a stream may stay silent before it is treated as stalled.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Streams real model reasoning into compact activity events. Only observed thinking is recorded — never invented.
+const MAX_THOUGHT_CHARS: usize = 12_000;
+const THOUGHT_EMIT_EVERY: usize = 1024;
+
+struct ActivityState<'a> {
+    next: usize,
+    thought_idx: Option<usize>,
+    thought_text: String,
+    last_emit: usize,
+    on_activity: &'a mut (dyn FnMut(usize, &AgentEvent) + Send),
+}
+
+impl<'a> ActivityState<'a> {
+    fn new(on_activity: &'a mut (dyn FnMut(usize, &AgentEvent) + Send)) -> Self {
+        Self { next: 0, thought_idx: None, thought_text: String::new(), last_emit: 0, on_activity }
+    }
+
+    fn thinking(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let idx = match self.thought_idx {
+            Some(i) => i,
+            None => {
+                let i = self.next;
+                self.next += 1;
+                self.thought_idx = Some(i);
+                i
+            }
+        };
+        let room = MAX_THOUGHT_CHARS.saturating_sub(self.thought_text.chars().count());
+        if room > 0 {
+            self.thought_text.extend(text.chars().take(room));
+        }
+        let len = self.thought_text.chars().count();
+        if self.last_emit == 0 || len.saturating_sub(self.last_emit) >= THOUGHT_EMIT_EVERY {
+            self.last_emit = len;
+            let ev = AgentEvent { kind: AgentEventKind::Thought, title: "Thinking".into(), text: self.thought_text.clone(), detail: String::new() };
+            (self.on_activity)(idx, &ev);
+        }
+    }
+
+    fn flush_thought(&mut self) {
+        let Some(idx) = self.thought_idx.take() else { return };
+        let text = std::mem::take(&mut self.thought_text);
+        self.last_emit = 0;
+        if !text.is_empty() {
+            let ev = AgentEvent { kind: AgentEventKind::Thought, title: "Thinking".into(), text, detail: String::new() };
+            (self.on_activity)(idx, &ev);
+        }
+    }
+}
+
 /// Handles one SSE `data:` payload and appends any text delta to [content].
 /// Returns `Ok(true)` when the provider says the stream is done.
 fn process_sse_data(
@@ -394,6 +452,7 @@ fn process_sse_data(
     data: &str,
     content: &mut String,
     on_delta: &mut (dyn FnMut(&str) + Send),
+    act: &mut ActivityState,
 ) -> Result<bool, String> {
     let data = data.trim();
     if data.is_empty() {
@@ -417,21 +476,39 @@ fn process_sse_data(
                 let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("Provider error");
                 return Err(redact_secrets(msg));
             }
-            if let Some(text) = v.pointer("/choices/0/delta/content").and_then(|c| c.as_str()) {
-                push(text);
+            if let Some(delta) = v.pointer("/choices/0/delta") {
+                // Reasoning models (DeepSeek, OpenRouter, vLLM, ...) stream thought tokens separately.
+                let reasoning = delta.get("reasoning_content").or_else(|| delta.get("reasoning")).or_else(|| delta.get("thinking")).and_then(|r| r.as_str());
+                if let Some(text) = reasoning {
+                    act.thinking(text);
+                }
+                if let Some(text) = delta.get("content").and_then(|c| c.as_str()) {
+                    act.flush_thought();
+                    push(text);
+                }
             }
         }
         ProviderKind::Anthropic => match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
             "content_block_delta" => {
-                if let Some(text) = v.pointer("/delta/text").and_then(|c| c.as_str()) {
+                if let Some(text) = v.pointer("/delta/thinking").and_then(|c| c.as_str()) {
+                    act.thinking(text);
+                } else if let Some(text) = v.pointer("/delta/text").and_then(|c| c.as_str()) {
+                    act.flush_thought();
                     push(text);
                 }
             }
             "content_block_start" => {
-                if let Some(text) = v.pointer("/content_block/text").and_then(|c| c.as_str()) {
+                let block = v.get("content_block");
+                if block.and_then(|b| b.get("type")).and_then(|t| t.as_str()) == Some("redacted_thinking") {
+                    act.thinking("(redacted)");
+                } else if let Some(text) = block.and_then(|b| b.get("thinking")).and_then(|c| c.as_str()) {
+                    act.thinking(text);
+                } else if let Some(text) = v.pointer("/content_block/text").and_then(|c| c.as_str()) {
+                    act.flush_thought();
                     push(text);
                 }
             }
+            "content_block_stop" => act.flush_thought(),
             "error" => {
                 let msg = v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("Provider error");
                 return Err(redact_secrets(msg));
@@ -450,7 +527,12 @@ fn process_sse_data(
             if let Some(parts) = v.pointer("/candidates/0/content/parts").and_then(|p| p.as_array()) {
                 for part in parts {
                     if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                        push(text);
+                        if part.get("thought").and_then(|b| b.as_bool()).unwrap_or(false) {
+                            act.thinking(text);
+                        } else {
+                            act.flush_thought();
+                            push(text);
+                        }
                     }
                 }
             }
@@ -492,16 +574,45 @@ mod tests {
         let client = build_http_client().unwrap();
         let p = provider("openai", &format!("{base}/v1"));
         let mut deltas = Vec::new();
-        let out = stream_chat(&client, &p, "sk-test", "gpt-4o", "system", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |d| deltas.push(d.to_string())).await.unwrap();
+        let out = stream_chat(&client, &p, "sk-test", "gpt-4o", "system", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |d| deltas.push(d.to_string()), &mut |_, _| {}).await.unwrap();
         assert_eq!(out.content, "Hello");
         assert_eq!(deltas, vec!["Hel", "lo"]);
         assert!(!out.cancelled);
 
         let base = serve_once("401 Unauthorized", "application/json", "{\"error\":{\"message\":\"bad key sk-secret123456\"}}");
         let p = provider("openai", &format!("{base}/v1"));
-        let err = stream_chat(&client, &p, "sk-test", "gpt-4o", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |_| {}).await.unwrap_err();
+        let err = stream_chat(&client, &p, "sk-test", "gpt-4o", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |_| {}, &mut |_, _| {}).await.unwrap_err();
         assert!(err.contains("401"));
         assert!(!err.contains("sk-secret123456"));
+    }
+
+    #[tokio::test]
+    async fn streams_reasoning_tokens_as_activity() {
+        let base = serve_once("200 OK", "text/event-stream",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"First think. \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Second think.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\ndata: [DONE]\n\n");
+        let client = build_http_client().unwrap();
+        let p = provider("openai", &format!("{base}/v1"));
+        let mut activity: Vec<(usize, AgentEvent)> = Vec::new();
+        let out = stream_chat(
+            &client,
+            &p,
+            "sk-test",
+            "deepseek-reasoner",
+            "",
+            &[ChatMessage { role: "user".into(), content: "hi".into() }],
+            Arc::new(AtomicBool::new(false)),
+            &mut |_| {},
+            &mut |i, ev| activity.push((i, ev.clone())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.content, "Answer");
+        assert_eq!(activity.len(), 2, "streaming preview plus final flush reuse one thought slot");
+        assert!(activity.iter().all(|(idx, _)| *idx == 0));
+        let (idx, ev) = activity.last().unwrap();
+        assert_eq!(*idx, 0);
+        assert_eq!(ev.kind, AgentEventKind::Thought);
+        assert_eq!(ev.text, "First think. Second think.");
     }
 
     #[tokio::test]
@@ -510,13 +621,13 @@ mod tests {
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi \"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"there\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
         let client = build_http_client().unwrap();
         let p = provider("anthropic", &base);
-        let out = stream_chat(&client, &p, "sk-ant-test", "claude-sonnet-4-5", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |_| {}).await.unwrap();
+        let out = stream_chat(&client, &p, "sk-ant-test", "claude-sonnet-4-5", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |_| {}, &mut |_, _| {}).await.unwrap();
         assert_eq!(out.content, "Hi there");
 
         let base = serve_once("200 OK", "text/event-stream",
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gem\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ini\"}]}}]}\n\n");
         let p = provider("gemini", &base);
-        let out = stream_chat(&client, &p, "AIza-test", "gemini-2.5-flash", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |_| {}).await.unwrap();
+        let out = stream_chat(&client, &p, "AIza-test", "gemini-2.5-flash", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |_| {}, &mut |_, _| {}).await.unwrap();
         assert_eq!(out.content, "Gemini");
     }
 
@@ -538,7 +649,7 @@ mod tests {
         let p = provider("openai", &format!("http://{addr}/v1"));
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
-        let out = stream_chat(&client, &p, "sk-test", "gpt-4o", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], cancel, &mut |_| { c2.store(true, Ordering::Relaxed); }).await.unwrap();
+        let out = stream_chat(&client, &p, "sk-test", "gpt-4o", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], cancel, &mut |_| { c2.store(true, Ordering::Relaxed); }, &mut |_, _| {}).await.unwrap();
         assert!(out.cancelled);
         assert_eq!(out.content, "first");
         let _ = tx.send(());
@@ -572,7 +683,7 @@ mod tests {
         let client = build_http_client().unwrap();
         let p = provider("openai", &format!("http://{addr}/v1"));
         let mut deltas: Vec<String> = Vec::new();
-        let out = stream_chat(&client, &p, "sk-test", "gpt-4o", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |d| deltas.push(d.to_string())).await.unwrap();
+        let out = stream_chat(&client, &p, "sk-test", "gpt-4o", "", &[ChatMessage { role: "user".into(), content: "hi".into() }], Arc::new(AtomicBool::new(false)), &mut |d| deltas.push(d.to_string()), &mut |_, _| {}).await.unwrap();
         assert_eq!(out.content, "caf\u{00e9} \u{2014} \u{1f980}!");
         assert_eq!(deltas.concat(), out.content);
     }

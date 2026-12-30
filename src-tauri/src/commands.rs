@@ -568,6 +568,35 @@ pub async fn git_action(state: S<'_>, project_id: String, action: String, arg: S
     run_git(state.inner(), project_id, move |svc| svc.action(&action, &arg)).await
 }
 
+/// Moves the workspace to a commit after taking a safety snapshot, so Time Machine can always undo it.
+#[tauri::command]
+pub async fn git_checkout_commit(app: AppHandle, state: S<'_>, project_id: String, sha: String) -> R<String> {
+    if !crate::git::is_valid_commit_sha(&sha) {
+        return Err("Invalid commit id.".into());
+    }
+    let root = project_root(&state, &project_id)?;
+    let short: String = sha.chars().take(7).collect();
+    let db = state.db.clone();
+    let snap_root = root.clone();
+    let pid = project_id.clone();
+    tokio::task::spawn_blocking(move || {
+        ck::create_checkpoint(
+            Some(&app),
+            &db,
+            &pid,
+            &snap_root,
+            &format!("Automatic backup before moving to commit {short}"),
+            &["auto".into()],
+            "pre_restore",
+        )
+    })
+    .await
+    .map_err(|e| format!("Checkpoint task failed: {e}"))??;
+    tokio::task::spawn_blocking(move || crate::git::GitService::new(&root).checkout_commit(&sha))
+        .await
+        .map_err(|e| format!("Git task failed: {e}"))?
+}
+
 async fn run_git<F, T>(state: &AppState, project_id: String, f: F) -> R<T>
 where
     F: FnOnce(GitService) -> R<T> + Send + 'static,

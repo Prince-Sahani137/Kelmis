@@ -233,6 +233,119 @@ pub fn curated_skills() -> Vec<Skill> {
             &["opencode", "claude", "codex"],
             &["filesystem"],
         ),
+        // Popular community skills. Prompts are condensed from the linked open-source skill files.
+        curated(
+            "ponytail",
+            "skill",
+            "Ponytail",
+            "Lazy senior dev mode: the smallest complete change and a one-read reply.",
+            "DietrichGebert",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail/SKILL.md",
+                "prompt": "Act as a lazy senior developer: the best code is the code never written. First read the task and every place the change must reach (callers, tests, fixtures, config, exports); lazy about the solution, never about reading. Take the smallest complete option that works, in this order: skip what nobody asked for, reuse what the codebase already has, use the standard library/platform, use an installed dependency, then write the minimum code. No speculative abstractions, options, wrappers or boilerplate. Keep error handling and validation intact, fix root causes once in shared code, and leave one small test or self-check for non-trivial logic. End with one or two lines: what you skipped or did not check, and any risk the user should know."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "unslop",
+            "skill",
+            "Unslop",
+            "Cut AI tells from writing while preserving meaning, facts and voice.",
+            "theclaymethod",
+            "2.3.0",
+            json!({
+                "source_url": "https://github.com/theclaymethod/unslop/blob/main/SKILL.md",
+                "prompt": "Edit the text you are given to remove AI writing patterns and formulaic phrasing while preserving meaning, facts and the author's voice. Look for robotic transitions, filler, inflated claims, repetitive sentence shapes, generic summaries and em-dash overuse. Make targeted edits instead of rewriting everything, do not invent new claims, and keep code, commands and quoted material intact. Return the cleaned text, then briefly list the patterns you changed."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "systematic-debugging",
+            "skill",
+            "Systematic Debugging",
+            "Find the root cause before proposing or applying any fix.",
+            "obra",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/obra/superpowers/blob/main/skills/systematic-debugging/SKILL.md",
+                "prompt": "Debug systematically: no fixes without root-cause investigation first. Phase 1: read the full error/stack trace, reproduce the problem reliably, check recent changes and gather evidence at component boundaries. Phase 2: compare against a working example and find the exact difference. Phase 3: form one hypothesis and test the smallest change that confirms or rules it out. Phase 4: fix the root cause, not the symptom, then add a regression test and verify the original failure no longer happens. Report the evidence and root cause."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "test-driven-development",
+            "skill",
+            "Test-Driven Development",
+            "Write a failing test first, then the minimal code to make it pass.",
+            "obra",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/obra/superpowers/blob/main/skills/test-driven-development/SKILL.md",
+                "prompt": "Follow strict red-green-refactor TDD. Write one small test for the real behavior and run it to watch it fail for the expected reason before writing any production code. Then implement the minimal code to make it pass, verify all tests are green, and refactor while staying green. Never write production code before a failing test; delete code written before the test. Use the project's existing test framework and avoid mocks unless unavoidable."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "brainstorming",
+            "skill",
+            "Brainstorming",
+            "Clarify what the user actually wants before building anything.",
+            "obra",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/obra/superpowers/blob/main/skills/brainstorming/SKILL.md",
+                "prompt": "Before implementing creative or non-trivial work, inspect the existing project and context first, then clarify what the user actually wants and why. Ask only questions the project cannot already answer. Lay out the realistic approaches with trade-offs and let the user pick one, then write a short design and get approval before coding. For tiny clear changes, just show the change and confirm. Do not start implementing until the direction is agreed."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "writing-plans",
+            "skill",
+            "Writing Plans",
+            "Turn an agreed design into a small, ordered implementation plan.",
+            "obra",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/obra/superpowers/blob/main/skills/writing-plans/SKILL.md",
+                "prompt": "Turn the agreed design into a concrete implementation plan before touching code. List ordered steps, each naming the exact files or functions to change, the intent, and how to verify that step (test, build or manual check). Keep steps small enough to execute independently, call out assumptions and risks, and do not add features beyond the agreed scope."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "frontend-design",
+            "skill",
+            "Frontend Design",
+            "Give new or reshaped UI a distinctive, deliberate visual identity.",
+            "anthropics",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md",
+                "prompt": "Approach the UI as a design lead: ground choices in the product's real subject and audience, then make deliberate decisions about palette, typography, spacing and layout instead of default template styling. Avoid clichés like single-word italic accents, all-caps labels, generic gradients and unnecessary labels. Keep body line lengths comfortable, establish a clear type scale, ensure responsive behavior and accessibility, and make the main interaction obvious. Respect the existing codebase and design system when one exists."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
+        curated(
+            "karpathy-guidelines",
+            "skill",
+            "Karpathy Guidelines",
+            "Reduce common LLM coding mistakes: think first, keep it simple, stay surgical.",
+            "multica-ai",
+            "1.0.0",
+            json!({
+                "source_url": "https://github.com/multica-ai/andrej-karpathy-skills/blob/main/skills/karpathy-guidelines/SKILL.md",
+                "prompt": "Apply these coding guidelines. 1) Think before coding: state assumptions, surface confusion and trade-offs, ask when unclear instead of guessing. 2) Simplicity first: write the minimum code that solves the task; no features, abstractions or configurability nobody asked for; if 200 lines could be 50, rewrite. 3) Surgical changes: touch only what the request requires, match surrounding style, clean up only orphans your own change created, mention unrelated issues instead of fixing them. 4) Goal-driven execution: turn the task into verifiable success criteria, state a brief plan, and loop until the checks pass."
+            }),
+            &["opencode", "claude", "codex"],
+            &[],
+        ),
     ]
 }
 

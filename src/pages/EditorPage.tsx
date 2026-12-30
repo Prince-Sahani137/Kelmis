@@ -18,6 +18,8 @@ import {
   ExternalLink,
   Eye,
   FilePlus,
+  PanelRightClose,
+  PanelRightOpen,
   FileText,
   Play,
   RefreshCw,
@@ -85,6 +87,7 @@ export function EditorPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewKey, setPreviewKey] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(() => localStorage.getItem("kelmis.preview.open") === "1");
+  const [previewMin, setPreviewMin] = useState(false);
   const [previewWidth, setPreviewWidth] = useState(() => {
     const saved = Number(localStorage.getItem("kelmis.preview.width"));
     return Number.isFinite(saved) && saved >= 20 && saved <= 65 ? saved : 34;
@@ -288,6 +291,7 @@ export function EditorPage() {
   const togglePreview = () => {
     const next = !previewOpen;
     setPreviewOpen(next);
+    setPreviewMin(false);
     try {
       localStorage.setItem("kelmis.preview.open", next ? "1" : "");
     } catch {
@@ -322,7 +326,7 @@ export function EditorPage() {
   return (
     <div
       ref={layoutRef}
-      className={`editor-layout ${previewOpen ? "with-preview" : ""}`}
+      className={`editor-layout ${previewOpen ? (previewMin ? "with-preview preview-min" : "with-preview") : ""}`}
       style={previewOpen ? ({ "--preview-width": `${previewWidth}%` } as CSSProperties) : undefined}
     >
       <aside className="file-pane">
@@ -472,7 +476,20 @@ export function EditorPage() {
       </section>
 
       {previewOpen && (
-      <section className="preview-pane">
+      <section className={`preview-pane ${previewMin ? "minimized" : ""}`}>
+        {previewMin ? (
+          <button
+            type="button"
+            className="preview-restore"
+            onClick={() => setPreviewMin(false)}
+            title="Expand live preview"
+            aria-label="Expand live preview"
+          >
+            <PanelRightOpen size={15} />
+            <span>Preview</span>
+          </button>
+        ) : (
+        <>
         <div
           className="preview-splitter"
           role="separator"
@@ -514,6 +531,15 @@ export function EditorPage() {
               <Play size={13} /> {previewLoading ? "Starting…" : "Start"}
             </button>
           )}
+          <button
+            type="button"
+            className="btn ghost icon sm preview-minimize"
+            onClick={() => setPreviewMin(true)}
+            title="Minimize preview"
+            aria-label="Minimize preview"
+          >
+            <PanelRightClose size={14} />
+          </button>
           <button type="button" className="btn ghost icon sm preview-close" onClick={togglePreview} title="Close preview" aria-label="Close preview">
             <X size={13} />
           </button>
@@ -537,6 +563,8 @@ export function EditorPage() {
             </div>
           )}
         </div>
+        </>
+        )}
       </section>
       )}
 

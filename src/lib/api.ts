@@ -30,6 +30,7 @@ export interface Message {
   provider_id: string;
   model: string;
   created: number;
+  activity?: AgentEvent[];
 }
 
 export interface ProviderInfo {
@@ -209,6 +210,7 @@ export interface GitInfo {
   is_repo: boolean;
   branch: string;
   root: string;
+  head: string;
   merging: boolean;
   conflicts: string[];
   stash_count: number;
@@ -787,6 +789,13 @@ export interface AiDelta {
   delta: string;
 }
 
+export interface AiActivity {
+  request_id: string;
+  channel: string;
+  index: number;
+  event: AgentEvent;
+}
+
 export interface AiDone {
   request_id: string;
   channel: string;
@@ -882,6 +891,7 @@ export const api = {
   // Git
   gitInfo: (projectId: string) => invoke<GitInfo>("git_info", { projectId }),
   gitLog: (projectId: string, limit?: number) => invoke<GitCommit[]>("git_log", { projectId, limit }),
+  gitCheckoutCommit: (projectId: string, sha: string) => invoke<string>("git_checkout_commit", { projectId, sha }),
   gitShow: (projectId: string, sha: string) => invoke<CommitDetail>("git_show", { projectId, sha }),
   gitWorkingDiff: (projectId: string) => invoke<DiffFile[]>("git_working_diff", { projectId }),
   gitReviewContext: (projectId: string, sha: string, filePath?: string | null, hunkIndex?: number | null) =>

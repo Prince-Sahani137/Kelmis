@@ -41,6 +41,8 @@ pub struct Message {
     pub provider_id: String,
     pub model: String,
     pub created: i64,
+    #[serde(default)]
+    pub activity: Vec<crate::agents::AgentEvent>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -500,6 +502,13 @@ const MIGRATIONS: &[Migration] = &[
             CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
         "#,
     },
+    Migration {
+        version: 3,
+        name: "message_activity",
+        sql: r#"
+            ALTER TABLE messages ADD COLUMN activity_json TEXT NOT NULL DEFAULT '[]';
+        "#,
+    },
 ];
 
 impl Database {
@@ -536,17 +545,6 @@ impl Database {
         Ok(out)
     }
 
-    /// Path to the database file (empty for in-memory test databases).
-    fn file_path(&self) -> Option<PathBuf> {
-        self.conn
-            .lock()
-            .unwrap()
-            .query_row("PRAGMA database_list", [], |r| r.get::<_, String>(2))
-            .ok()
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-    }
-
     fn migrate(&self) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         // WAL + foreign keys are connection-level pragmas, so they sit outside the migration tx.
@@ -566,8 +564,14 @@ impl Database {
         }
 
         // Additive migrations only; still take a cheap backup before touching an existing user DB.
+        // Read the path straight off the held connection: `self.file_path()` would re-lock the mutex and deadlock.
         if current > 0 {
-            if let Some(path) = self.file_path() {
+            let path = conn
+                .query_row("PRAGMA database_list", [], |r| r.get::<_, String>(2))
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from);
+            if let Some(path) = path {
                 let backup = path.with_extension(format!("db.bak-v{current}"));
                 if !backup.exists() {
                     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -713,23 +717,55 @@ impl Database {
 
     pub fn list_messages(&self, conversation_id: &str) -> Vec<Message> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, conversation_id, role, content, provider_id, model, created FROM messages WHERE conversation_id = ? ORDER BY created ASC, rowid ASC").unwrap();
+        let mut stmt = conn.prepare("SELECT id, conversation_id, role, content, provider_id, model, created, activity_json FROM messages WHERE conversation_id = ? ORDER BY created ASC, rowid ASC").unwrap();
         let rows = stmt.query_map(params![conversation_id], |r| {
-            Ok(Message { id: r.get(0)?, conversation_id: r.get(1)?, role: r.get(2)?, content: r.get(3)?, provider_id: r.get(4)?, model: r.get(5)?, created: r.get(6)? })
+            let raw: String = r.get(7)?;
+            Ok(Message {
+                id: r.get(0)?,
+                conversation_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                provider_id: r.get(4)?,
+                model: r.get(5)?,
+                created: r.get(6)?,
+                activity: serde_json::from_str(&raw).unwrap_or_default(),
+            })
         }).unwrap();
         rows.filter_map(|r| r.ok()).collect()
     }
 
     pub fn add_message(&self, conversation_id: &str, role: &str, content: &str, provider_id: &str, model: &str) -> Message {
+        self.add_message_with_activity(conversation_id, role, content, provider_id, model, &[])
+    }
+
+    pub fn add_message_with_activity(
+        &self,
+        conversation_id: &str,
+        role: &str,
+        content: &str,
+        provider_id: &str,
+        model: &str,
+        activity: &[crate::agents::AgentEvent],
+    ) -> Message {
         let conn = self.conn.lock().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
+        let activity_json = serde_json::to_string(activity).unwrap_or_else(|_| "[]".into());
         let _ = conn.execute(
-            "INSERT INTO messages(id, conversation_id, role, content, provider_id, model, created) VALUES(?, ?, ?, ?, ?, ?, ?)",
-            params![id, conversation_id, role, content, provider_id, model, now],
+            "INSERT INTO messages(id, conversation_id, role, content, provider_id, model, created, activity_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            params![id, conversation_id, role, content, provider_id, model, now, activity_json],
         );
         let _ = conn.execute("UPDATE conversations SET updated = ? WHERE id = ?", params![now, conversation_id]);
-        Message { id, conversation_id: conversation_id.into(), role: role.into(), content: content.into(), provider_id: provider_id.into(), model: model.into(), created: now }
+        Message {
+            id,
+            conversation_id: conversation_id.into(),
+            role: role.into(),
+            content: content.into(),
+            provider_id: provider_id.into(),
+            model: model.into(),
+            created: now,
+            activity: activity.to_vec(),
+        }
     }
 
     // providers
@@ -1071,6 +1107,34 @@ mod tests {
         assert_eq!(db.list_music_tracks().len(), 1);
         db.remove_music_track("/music/a.mp3");
         assert!(db.list_music_tracks().is_empty());
+    }
+
+    #[test]
+    fn upgrades_existing_database_without_deadlocking_and_keeps_activity() {
+        let dir = std::env::temp_dir().join(format!("nivora-db-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kelmis.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)").unwrap();
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 2) {
+                conn.execute_batch(m.sql).unwrap();
+                conn.execute("INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 0)", params![m.version, m.name]).unwrap();
+            }
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.schema_version(), 3);
+        assert!(path.with_extension("db.bak-v2").exists());
+
+        db.create_conversation("c1", "Chat", "");
+        let thought = crate::agents::AgentEvent { kind: crate::agents::AgentEventKind::Thought, title: "Thinking".into(), text: "real reasoning".into(), detail: String::new() };
+        db.add_message_with_activity("c1", "assistant", "done", "openai", "gpt-4o", &[thought]);
+        let msgs = db.list_messages("c1");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].activity.len(), 1);
+        assert_eq!(msgs[0].activity[0].kind, crate::agents::AgentEventKind::Thought);
+        assert_eq!(msgs[0].activity[0].text, "real reasoning");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

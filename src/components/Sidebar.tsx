@@ -8,6 +8,8 @@ import {
   ListChecks,
   MessageSquare,
   Music2,
+  PanelLeft,
+  Columns2,
   Plug,
   ScrollText,
   Settings,
@@ -16,6 +18,7 @@ import {
   SquareTerminal,
   Stethoscope,
 } from "lucide-react";
+import { setPanel } from "../lib/panels";
 import { useApp, type PageId } from "../lib/ctx";
 
 const NAV: Array<{ id: PageId; label: string; icon: typeof Bot; group: string }> = [
@@ -80,15 +83,37 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
         );
       })}
 
-      <div className="sidebar-footer">
-        {app.activeProject ? (
-          <>
-            Workspace
-            <strong title={app.activeProject.path}>{app.activeProject.name}</strong>
-          </>
-        ) : (
-          "No workspace selected"
-        )}
+      <div className="sidebar-foot">
+        <div className="sidebar-footer sidebar-workspace">
+          {app.activeProject ? (
+            <>
+              Workspace
+              <strong title={app.activeProject.path}>{app.activeProject.name}</strong>
+            </>
+          ) : (
+            "No workspace selected"
+          )}
+        </div>
+        <div className="sidebar-controls">
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setPanel("rail")}
+            title="Collapse sidebar (Ctrl+B)"
+            aria-label="Collapse sidebar"
+          >
+            <PanelLeft size={15} />
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setPanel("nopanel")}
+            title="Toggle list panel (Ctrl+Shift+B)"
+            aria-label="Toggle list panel"
+          >
+            <Columns2 size={15} />
+          </button>
+        </div>
       </div>
     </aside>
   );

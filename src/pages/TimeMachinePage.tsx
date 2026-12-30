@@ -4,6 +4,9 @@ import {
   Camera,
   Clock,
   FileDiff,
+  GitBranch,
+  GitCommitHorizontal,
+  History,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -15,10 +18,14 @@ import {
   type Checkpoint,
   type CheckpointDiff,
   type CheckpointFile,
+  type CommitDetail,
+  type GitCommit,
+  type GitInfo,
   type RestorePlan,
 } from "../lib/api";
 import { useApp } from "../lib/ctx";
-import { formatBytes, relativeTime } from "../lib/format";
+import { formatBytes, formatCommitDate, relativeTime, shortSha } from "../lib/format";
+import { DiffView } from "../components/DiffView";
 
 export function TimeMachinePage() {
   const app = useApp();
@@ -34,13 +41,32 @@ export function TimeMachinePage() {
   const [plan, setPlan] = useState<RestorePlan | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<"snapshots" | "git">("snapshots");
+  const [commits, setCommits] = useState<GitCommit[]>([]);
+  const [gitInfo, setGitInfo] = useState<GitInfo | null>(null);
+  const [selectedSha, setSelectedSha] = useState<string | null>(null);
+  const [commitDetail, setCommitDetail] = useState<CommitDetail | null>(null);
+  const [commitFile, setCommitFile] = useState<string | null>(null);
+  const [commitHunk, setCommitHunk] = useState<number | null>(null);
+  const [restoringCommit, setRestoringCommit] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!projectId) return;
     try {
-      const list = await api.listCheckpoints(projectId);
+      const [list, info, log] = await Promise.all([
+        api.listCheckpoints(projectId),
+        api.gitInfo(projectId).catch(() => null),
+        api.gitLog(projectId, 100).catch(() => [] as GitCommit[]),
+      ]);
       setCheckpoints(list);
+      setGitInfo(info);
+      setCommits(log);
       setSelectedId((cur) => (cur && list.some((c) => c.id === cur) ? cur : list[0]?.id ?? null));
+      setSelectedSha((cur) => {
+        if (cur && log.some((c) => c.sha === cur)) return cur;
+        if (info?.head && log.some((c) => c.sha === info.head)) return info.head;
+        return log[0]?.sha ?? null;
+      });
     } catch (e) {
       app.toast(errorMessage(e), "error");
     }
@@ -59,6 +85,25 @@ export function TimeMachinePage() {
     if (!selectedId) return;
     void api.checkpointFiles(selectedId).then(setFiles).catch(() => setFiles([]));
   }, [selectedId]);
+
+  useEffect(() => {
+    setCommitDetail(null);
+    setCommitFile(null);
+    setCommitHunk(null);
+    if (!projectId || !selectedSha) return;
+    let cancelled = false;
+    void api
+      .gitShow(projectId, selectedSha)
+      .then((d) => {
+        if (!cancelled) setCommitDetail(d);
+      })
+      .catch((e) => {
+        if (!cancelled) app.toast(errorMessage(e), "error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, selectedSha, app]);
 
   const create = async () => {
     if (!projectId) return;
@@ -144,13 +189,36 @@ export function TimeMachinePage() {
     }
   };
 
+  const restoreCommit = async (commit: GitCommit) => {
+    if (!projectId || !app.activeProject) return;
+    const ok = await app.confirm({
+      title: "Move workspace to commit",
+      message: `Move ${app.activeProject.name} to commit ${shortSha(commit.sha)} "${commit.subject}"?\n\nThis checks out that commit as detached HEAD. A safety snapshot is saved first, so you can come back through Time Machine. Uncommitted tracked changes that conflict with the checkout will block the move; untracked files are left in place.`,
+      confirmLabel: "Restore to commit",
+      danger: true,
+    });
+    if (!ok) return;
+    setRestoringCommit(commit.sha);
+    try {
+      const message = await api.gitCheckoutCommit(projectId, commit.sha);
+      app.toast(message, "success");
+      await load();
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    } finally {
+      setRestoringCommit(null);
+    }
+  };
+
+  const selectedCommit = commits.find((c) => c.sha === selectedSha) ?? null;
+
   if (!projectId) {
     return (
       <div className="page">
         <div className="empty-state">
           <Clock size={30} />
           <h3>No workspace selected</h3>
-          <p>Pick a project folder to snapshot and restore its files.</p>
+          <p>Pick a project folder to snapshot, browse commits and restore its files.</p>
         </div>
       </div>
     );
@@ -161,13 +229,24 @@ export function TimeMachinePage() {
       <div className="page-header">
         <div>
           <h1>Time Machine</h1>
-          <p>Local file snapshots of the workspace. Restores always show a plan first and keep a backup snapshot.</p>
+          <p>Browse local file snapshots and git commits, then restore the workspace to an earlier point. Restores keep a safety snapshot first.</p>
         </div>
         <button type="button" className="btn ghost" onClick={() => void load()}>
           <RefreshCw size={14} /> Refresh
         </button>
       </div>
 
+      <div className="tabs" style={{ marginBottom: 14 }}>
+        <button type="button" className={`tab ${tab === "snapshots" ? "active" : ""}`} onClick={() => setTab("snapshots")}>
+          <Camera size={13} style={{ verticalAlign: -2, marginRight: 5 }} /> Snapshots ({checkpoints.length})
+        </button>
+        <button type="button" className={`tab ${tab === "git" ? "active" : ""}`} onClick={() => setTab("git")}>
+          <History size={13} style={{ verticalAlign: -2, marginRight: 5 }} /> Git commits ({commits.length})
+        </button>
+      </div>
+
+      {tab === "snapshots" && (
+      <>
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="row wrap">
           <input
@@ -329,6 +408,108 @@ export function TimeMachinePage() {
       <div className="small muted" style={{ marginTop: 10 }}>
         Snapshots are stored locally in the Kelmis data folder. Restore runs are logged to the audit trail.
       </div>
+      </>
+      )}
+
+      {tab === "git" && (
+        <>
+          <div className="tm-layout">
+            <div className="stack">
+              {gitInfo && !gitInfo.is_repo && (
+                <div className="card small muted">This workspace is not a git repository. Run git init to see commits here.</div>
+              )}
+              {gitInfo?.is_repo && (
+                <div className="card small">
+                  <div className="row">
+                    <GitBranch size={14} style={{ color: "var(--accent-2)" }} />
+                    <strong>{gitInfo.branch === "HEAD" ? "detached HEAD" : gitInfo.branch}</strong>
+                    <span className="small muted grow truncate mono">HEAD {shortSha(gitInfo.head)}</span>
+                  </div>
+                </div>
+              )}
+              {gitInfo?.is_repo && commits.length === 0 && (
+                <div className="card small muted">No commits yet.</div>
+              )}
+              {commits.map((c) => (
+                <button
+                  key={c.sha}
+                  type="button"
+                  className={`tm-item ${selectedSha === c.sha ? "active" : ""}`}
+                  onClick={() => setSelectedSha(c.sha)}
+                >
+                  <div className="row" style={{ gap: 8 }}>
+                    <GitCommitHorizontal size={14} />
+                    <strong className="grow truncate">{c.subject}</strong>
+                    {c.sha === gitInfo?.head && <span className="badge green">HEAD</span>}
+                  </div>
+                  <div className="small muted">
+                    <span className="mono">{shortSha(c.sha)}</span> · {c.author} · {formatCommitDate(c.date)}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="stack">
+              {selectedCommit ? (
+                <>
+                  <div className="card">
+                    <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div className="min0">
+                        <div style={{ fontWeight: 700, fontSize: 15 }}>{selectedCommit.subject}</div>
+                        <div className="small muted mono">{selectedCommit.sha}</div>
+                        <div className="small muted">
+                          {selectedCommit.author} · {formatCommitDate(selectedCommit.date)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        disabled={restoringCommit === selectedCommit.sha}
+                        onClick={() => void restoreCommit(selectedCommit)}
+                      >
+                        {restoringCommit === selectedCommit.sha ? <Loader2 size={12} className="spin" /> : <RotateCcw size={12} />}
+                        Restore to this commit
+                      </button>
+                    </div>
+                    {commitDetail?.body && (
+                      <pre className="small" style={{ whiteSpace: "pre-wrap", marginTop: 10 }}>{commitDetail.body}</pre>
+                    )}
+                    <div className="small muted" style={{ marginTop: 8 }}>
+                      Saves a safety snapshot, then checks out this commit as detached HEAD. Branch history stays intact.
+                    </div>
+                  </div>
+                  {commitDetail && commitDetail.files.length > 0 && (
+                    <div className="card" style={{ paddingLeft: 0, paddingRight: 0 }}>
+                      <div className="row" style={{ padding: "0 12px 6px" }}>
+                        <FileDiff size={14} />
+                        <strong>Changes in this commit</strong>
+                        <span className="small muted grow">{commitDetail.files.length} files</span>
+                      </div>
+                      <div className="tm-commit-diff">
+                        <DiffView
+                          files={commitDetail.files}
+                          selectedFile={commitFile}
+                          selectedHunk={commitHunk}
+                          onSelectFile={(path) => {
+                            setCommitFile(path);
+                            setCommitHunk(null);
+                          }}
+                          onSelectHunk={(path, hunk) => {
+                            setCommitFile(path);
+                            setCommitHunk(hunk);
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="card small muted">Select a commit to inspect it or move the workspace to it.</div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   KeyRound,
   Loader2,
   Plus,
@@ -340,11 +341,10 @@ export function SettingsPage() {
   }, []);
 
   const defaultProvider = app.providers.find((p) => p.id === app.defaultProvider);
-
-  const shown = app.providers.find((p) => p.id === picked);
+  const readyCount = app.providers.filter((p) => p.enabled && (p.has_key || !p.requires_key)).length;
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <div className="page-header">
         <div>
           <h1>Settings</h1>
@@ -352,116 +352,153 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <div className="settings-top">
-        <div className="card settings-top-card">
-          <div className="row" style={{ alignItems: "flex-start", gap: 10 }}>
-            <ShieldCheck size={18} style={{ color: "var(--success)", flex: "0 0 auto", marginTop: 2 }} />
-            <div className="grow">
-              <div style={{ fontWeight: 650 }}>Default model</div>
-              <div className="small muted">
-                {defaultProvider && app.defaultModel
-                  ? `${defaultProvider.name} · ${app.defaultModel}`
-                  : "No default model selected yet — pick a provider and model below."}
-              </div>
-            </div>
+      <div className="settings-stats">
+        <div className="card settings-stat">
+          <div className="settings-stat-head">
+            <ShieldCheck size={15} style={{ color: "var(--success)" }} />
+            <span>Default model</span>
+          </div>
+          <div className="settings-stat-value truncate" title={app.defaultModel || undefined}>
+            {defaultProvider && app.defaultModel ? app.defaultModel : "Not set"}
           </div>
           <div className="small muted">
-            API keys are stored in the Linux Secret Service (keyring) under <span className="mono">dev.kelmis.desktop</span>.
-            They are never written to the SQLite database or logs. Remote endpoints must use HTTPS.
+            {defaultProvider
+              ? `${defaultProvider.name} · used by chat and AI review`
+              : "Pick a provider and model below to set a default."}
           </div>
         </div>
-        <div className="card settings-top-card">
-          <div className="row wrap" style={{ alignItems: "flex-start", gap: 10 }}>
-            <div className="grow">
-              <div style={{ fontWeight: 700, fontSize: 15 }}>Setup &amp; environment</div>
-              <div className="small muted">
-                {health
-                  ? `${health.ok} checks passed, ${health.warnings} warnings, ${health.failures} failed — see Diagnostics for details and fixes.`
-                  : "Check runtimes, Git, shell, keyring, disk and workspace health."}
+
+        <div className="card settings-stat">
+          <div className="settings-stat-head">
+            <KeyRound size={15} style={{ color: "var(--accent-2)" }} />
+            <span>Providers</span>
+          </div>
+          <div className="settings-stat-value">{readyCount}/{app.providers.length} ready</div>
+          <div className="small muted">API keys live in the Linux Secret Service keyring under dev.kelmis.desktop, never in SQLite or logs.</div>
+        </div>
+
+        <div className="card settings-stat">
+          <div className="settings-stat-head">
+            <CheckCircle2 size={15} style={{ color: health?.failures ? "var(--danger)" : "var(--success)" }} />
+            <span>Environment</span>
+          </div>
+          <div className="settings-stat-value">{health ? `${health.ok} checks passed` : "Not checked"}</div>
+          <div className="small muted">
+            {health ? `${health.warnings} warnings, ${health.failures} failed` : "Check runtimes, Git, shell, keyring and disk health."}
+          </div>
+          <div className="row">
+            <button type="button" className="btn sm" onClick={() => app.navigate("diagnostics")}>Open diagnostics</button>
+            <button type="button" className="btn sm ghost" onClick={() => app.navigate("dashboard")}>Telemetry</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-grid">
+        <section className="settings-main">
+          <div className="settings-section-head">
+            <div>
+              <h2>Model providers</h2>
+              <p className="small muted">Click a provider to manage its endpoint, API key and models.</p>
+            </div>
+            <span className="small muted">{app.providers.length} configured</span>
+          </div>
+          <div className="settings-provider-list">
+            {app.providers.map((p) => {
+              const isOpen = p.id === picked;
+              const ready = p.enabled && (p.has_key || !p.requires_key);
+              return (
+                <div key={p.id} className={`settings-provider ${isOpen ? "open" : ""} ${p.enabled ? "" : "disabled"}`}>
+                  <button
+                    type="button"
+                    className="settings-provider-row"
+                    onClick={() => setPicked(isOpen ? null : p.id)}
+                    aria-expanded={isOpen}
+                  >
+                    <span className={`dot ${ready ? "done" : ""}`} />
+                    <span className="settings-provider-name truncate">{p.name}</span>
+                    <span className="settings-provider-tags">
+                      <span className="badge">{kindLabel(p.kind)}</span>
+                      {p.builtin ? <span className="badge">built-in</span> : <span className="badge purple">custom</span>}
+                    </span>
+                    <span className="settings-provider-meta">{p.models.length} models</span>
+                    <span className={`settings-provider-status ${ready ? "ok" : p.requires_key && !p.has_key ? "warn" : ""}`}>
+                      {p.has_key ? "Key saved" : p.requires_key ? "No key" : "No key needed"}
+                    </span>
+                    <ChevronDown size={15} className={`settings-provider-chevron ${isOpen ? "open" : ""}`} />
+                  </button>
+                  {isOpen && (
+                    <ProviderCard
+                      provider={p}
+                      isDefault={p.id === app.defaultProvider}
+                      defaultModel={app.defaultModel}
+                      onUpdated={updateProvider}
+                      onDeleted={() => void app.refreshProviders()}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <aside className="settings-side">
+          <div className="card settings-add-card">
+            <div className="settings-section-head">
+              <div>
+                <h2>Add a custom provider</h2>
+                <p className="small muted">Any OpenAI-compatible, Anthropic or Gemini endpoint. Local servers can use http://127.0.0.1:port.</p>
               </div>
             </div>
-            <div className="row">
-              <button type="button" className="btn sm" onClick={() => app.navigate("diagnostics")}>
-                Open diagnostics
-              </button>
-              <button type="button" className="btn sm ghost" onClick={() => app.navigate("dashboard")}>
-                Telemetry
-              </button>
+            <div className="field">
+              <label>Name</label>
+              <input
+                className="input sm"
+                placeholder="LM Studio (local)"
+                value={custom.name}
+                onChange={(e) => setCustom({ ...custom, name: e.target.value })}
+              />
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* keys list, freellmapi style: one row per provider, click to open */}
-      <div className="keys">
-        {app.providers.map((p) => (
-          <div key={p.id}>
-            <button type="button" className="key-row" onClick={() => setPicked(p.id === picked ? null : p.id)}>
-              <span className={`dot ${p.enabled && (p.has_key || !p.requires_key) ? "done" : ""}`} />
-              <span>{p.name}</span>
-              <span className="muted">{p.models.length} models</span>
-              <span className="muted">{p.has_key ? "Key saved" : p.requires_key ? "No key" : "No key needed"}</span>
+            <div className="field">
+              <label>API type</label>
+              <select className="select sm" value={custom.kind} onChange={(e) => setCustom({ ...custom, kind: e.target.value })}>
+                <option value="openai">OpenAI-compatible</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Google Gemini</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>Base URL</label>
+              <input
+                className="input sm mono"
+                placeholder="http://127.0.0.1:1234/v1"
+                value={custom.base_url}
+                onChange={(e) => setCustom({ ...custom, base_url: e.target.value })}
+              />
+            </div>
+            {error && (
+              <div className="banner error small">
+                <AlertTriangle size={13} />
+                <span className="grow">{error}</span>
+              </div>
+            )}
+            <button type="button" className="btn primary" onClick={() => void addCustom()} disabled={adding}>
+              {adding ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
+              Add provider
             </button>
-        {/* one provider at a time, the wall of forms was not it */}
-        {app.providers.filter((x) => x.id === p.id && p.id === shown?.id).map((p) => (
-          <ProviderCard
-            key={p.id}
-            provider={p}
-            isDefault={p.id === app.defaultProvider}
-            defaultModel={app.defaultModel}
-            onUpdated={updateProvider}
-            onDeleted={() => void app.refreshProviders()}
-          />
-        ))}
           </div>
-        ))}
-      </div>
 
-      <div className="card" style={{ marginTop: 16, maxWidth: 640, display: "flex", flexDirection: "column", gap: 10 }}>
-        <div>
-          <div style={{ fontWeight: 700, fontSize: 15 }}>Add a custom provider</div>
-          <div className="small muted">Any OpenAI-compatible, Anthropic or Gemini endpoint. For local servers use http://127.0.0.1:port.</div>
-        </div>
-        <div className="row">
-          <div className="field grow">
-            <label>Name</label>
-            <input
-              className="input sm"
-              placeholder="LM Studio (local)"
-              value={custom.name}
-              onChange={(e) => setCustom({ ...custom, name: e.target.value })}
-            />
+          <div className="card settings-note">
+            <div className="settings-stat-head">
+              <ShieldCheck size={15} style={{ color: "var(--success)" }} />
+              <span>Security</span>
+            </div>
+            <p className="small muted">
+              Keys are stored in the Linux Secret Service (keyring) and never written to the SQLite database or logs.
+              Remote endpoints must use HTTPS. Local endpoints may use http://127.0.0.1.
+            </p>
+            <button type="button" className="btn sm ghost" onClick={() => app.navigate("audit")}>View audit log</button>
           </div>
-          <div className="field" style={{ flex: "0 0 170px" }}>
-            <label>API type</label>
-            <select className="select sm" value={custom.kind} onChange={(e) => setCustom({ ...custom, kind: e.target.value })}>
-              <option value="openai">OpenAI-compatible</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="gemini">Google Gemini</option>
-            </select>
-          </div>
-        </div>
-        <div className="field">
-          <label>Base URL</label>
-          <input
-            className="input sm mono"
-            placeholder="http://127.0.0.1:1234/v1"
-            value={custom.base_url}
-            onChange={(e) => setCustom({ ...custom, base_url: e.target.value })}
-          />
-        </div>
-        {error && (
-          <div className="banner error small">
-            <AlertTriangle size={13} />
-            <span className="grow">{error}</span>
-          </div>
-        )}
-        <div className="row">
-          <button type="button" className="btn primary" onClick={() => void addCustom()} disabled={adding}>
-            {adding ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
-            Add provider
-          </button>
-        </div>
+        </aside>
       </div>
     </div>
   );

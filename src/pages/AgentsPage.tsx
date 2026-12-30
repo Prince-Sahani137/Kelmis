@@ -20,6 +20,7 @@ import {
 import {
   api,
   errorMessage,
+  type AgentEvent,
   type AgentSession,
   type AppEvent,
   type Conflict,
@@ -29,6 +30,8 @@ import {
 } from "../lib/api";
 import { useApp } from "../lib/ctx";
 import { relativeTime } from "../lib/format";
+import { Activity } from "../components/Activity";
+import { Markdown } from "../components/Markdown";
 import { Modal } from "../components/Modal";
 
 type Layout = "single" | "split" | "grid";
@@ -44,15 +47,38 @@ function stateTone(state: string): string {
   return "";
 }
 
+const ACTIVITY_KINDS = new Set(["thought", "read", "tool", "write", "command"]);
+
+function parseSessionEvents(events: AppEvent[]): { activity: AgentEvent[]; transcript: string[] } {
+  const activity: AgentEvent[] = [];
+  const transcript: string[] = [];
+  for (const e of events) {
+    if (!e.kind.startsWith("agent.") || !e.payload || typeof e.payload !== "object") continue;
+    const p = e.payload as Record<string, unknown>;
+    const kind = typeof p.kind === "string" ? p.kind.toLowerCase() : "";
+    const text = typeof p.text === "string" ? p.text : "";
+    const title = typeof p.title === "string" ? p.title : "";
+    const detail = typeof p.detail === "string" ? p.detail : "";
+    if (kind === "output") {
+      if (text) transcript.push(text);
+    } else if (ACTIVITY_KINDS.has(kind) || kind === "error") {
+      activity.push({ kind: kind as AgentEvent["kind"], title, text, detail });
+    }
+  }
+  return { activity, transcript };
+}
+
 function OutputPane({
   session,
   outputs,
+  events,
   models,
   harnesses,
   onChanged,
 }: {
   session: AgentSession;
   outputs: SessionOutput[];
+  events: AppEvent[];
   models: string[];
   harnesses: HarnessInfo[];
   onChanged: () => void;
@@ -63,10 +89,13 @@ function OutputPane({
   const [busy, setBusy] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const active = ACTIVE_STATES.has(session.state);
+  const { activity, transcript } = useMemo(() => parseSessionEvents(events), [events]);
+  const stderrLines = useMemo(() => outputs.filter((o) => o.stream === "stderr"), [outputs]);
+  const structured = activity.length > 0 || transcript.length > 0;
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
-  }, [outputs.length]);
+  }, [outputs.length, events.length]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -147,14 +176,35 @@ function OutputPane({
       </div>
       <div className="agent-pane-prompt small">{session.prompt}</div>
       <div className="agent-pane-output" ref={bodyRef}>
-        {outputs.length === 0 && (
+        {structured && <Activity events={activity} live={active} />}
+        {transcript.length > 0 && (
+          <div className="agent-transcript">
+            <Markdown>{transcript.join("\n")}</Markdown>
+          </div>
+        )}
+        {stderrLines.map((o) => (
+          <div key={o.id} className={`agent-line ${o.stream}`}>{o.text}</div>
+        ))}
+        {!structured && stderrLines.length === 0 && outputs.length === 0 && (
           <div className="small muted" style={{ padding: 12 }}>
             {active ? "Waiting for output…" : "No output recorded for this session."}
           </div>
         )}
-        {outputs.map((o) => (
-          <div key={o.id} className={`agent-line ${o.stream}`}>{o.text}</div>
-        ))}
+        {!structured && outputs.some((o) => o.stream !== "stderr") && (
+          <div className="agent-raw-lines">
+            {outputs.map((o) => (
+              <div key={o.id} className={`agent-line ${o.stream}`}>{o.text}</div>
+            ))}
+          </div>
+        )}
+        {structured && outputs.length > 0 && (
+          <details className="agent-raw">
+            <summary className="small muted">Raw output ({outputs.length} lines)</summary>
+            {outputs.map((o) => (
+              <div key={o.id} className={`agent-line ${o.stream}`}>{o.text}</div>
+            ))}
+          </details>
+        )}
       </div>
       <div className="agent-pane-input">
         <input
@@ -622,6 +672,7 @@ export function AgentsPage() {
                 key={s.id}
                 session={s}
                 outputs={outputs[s.id] ?? []}
+                events={eventsBySession[s.id] ?? []}
                 models={modelOptions}
                 harnesses={harnesses}
                 onChanged={() => void refreshSessions()}
@@ -630,15 +681,6 @@ export function AgentsPage() {
           </div>
         )}
 
-        {panes.length > 0 && (
-          <div className="pane-events-strip">
-            {eventsBySession[panes[0].id]?.slice(-6).reverse().map((e) => (
-              <div key={e.seq} className="small muted truncate">
-                <span className="badge">{e.kind}</span> {JSON.stringify(e.payload).slice(0, 160)}
-              </div>
-            ))}
-          </div>
-        )}
       </main>
 
       {harnessModal && (
