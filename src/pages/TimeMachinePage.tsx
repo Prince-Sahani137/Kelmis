@@ -225,7 +225,7 @@ export function TimeMachinePage() {
   }
 
   return (
-    <div className="page">
+    <div className="page tm-page">
       <div className="page-header">
         <div>
           <h1>Time Machine</h1>
@@ -269,11 +269,15 @@ export function TimeMachinePage() {
         </div>
       </div>
 
+      {checkpoints.length === 0 ? (
+        <div className="tm-empty">
+          <Camera size={30} style={{ color: "var(--accent)" }} />
+          <h3>No snapshots yet</h3>
+          <p>Take a snapshot above before letting an agent edit your files. Restores always save a safety snapshot first.</p>
+        </div>
+      ) : (
       <div className="tm-layout">
         <div className="stack">
-          {checkpoints.length === 0 && (
-            <div className="card small muted">No snapshots yet. Take one above before letting an agent edit your files.</div>
-          )}
           {checkpoints.map((cp) => (
             <button
               key={cp.id}
@@ -405,6 +409,7 @@ export function TimeMachinePage() {
           )}
         </div>
       </div>
+      )}
       <div className="small muted" style={{ marginTop: 10 }}>
         Snapshots are stored locally in the Kelmis data folder. Restore runs are logged to the audit trail.
       </div>

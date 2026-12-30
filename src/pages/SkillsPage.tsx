@@ -235,20 +235,25 @@ export function SkillsPage() {
       </div>
 
       {tab === "catalog" && (
-        <div className="mcp-grid" style={{ marginBottom: 20 }}>
+        <div className="catalog-list" style={{ marginBottom: 20 }}>
           {catalog.map((s) => (
-            <div className="mcp-card" key={s.id}>
-              <div className="row">
-                <h3 className="grow">{s.name}</h3>
-                <span className={`badge ${kindTone(s.kind)}`}>{s.kind}</span>
+            <div className="catalog-row" key={s.id}>
+              <div className="catalog-main">
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <h3>{s.name}</h3>
+                  <span className={`badge ${kindTone(s.kind)}`}>{s.kind}</span>
+                </div>
+                <p className="catalog-desc">{s.description}</p>
+                <div className="catalog-meta">
+                  <span className="small muted">by {s.publisher}</span>
+                  <span className="small muted">v{s.version}</span>
+                </div>
               </div>
-              <p>{s.description}</p>
-              <div className="small muted">by {s.publisher} · v{s.version}</div>
-              <div className="mcp-foot">
+              <div className="catalog-actions">
                 {s.installed ? (
                   <span className="badge green"><CheckCircle2 size={11} /> installed</span>
                 ) : (
-                  <button type="button" className="btn primary sm grow" disabled={busyId === s.id} onClick={() => void install(s.id)}>
+                  <button type="button" className="btn primary sm" disabled={busyId === s.id} onClick={() => void install(s.id)}>
                     {busyId === s.id ? <Loader2 size={13} className="spin" /> : <Plus size={13} />} Install
                   </button>
                 )}

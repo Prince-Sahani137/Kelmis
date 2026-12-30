@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { listen } from "@tauri-apps/api/event";
 import CodeMirror from "@uiw/react-codemirror";
 import { oneDark } from "@codemirror/theme-one-dark";
 import type { Extension } from "@codemirror/state";
@@ -21,10 +22,12 @@ import {
   PanelRightClose,
   PanelRightOpen,
   FileText,
+  Loader2,
   Play,
   RefreshCw,
   Save,
   Search,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -32,12 +35,41 @@ import {
 import {
   api,
   errorMessage,
+  newRequestId,
+  type AiDelta,
+  type AiDone,
+  type AiError,
   type FileContent,
   type PreviewInfo,
 } from "../lib/api";
 import { useApp } from "../lib/ctx";
 import { formatBytes } from "../lib/format";
+import { useModelSelection } from "../lib/useModelSelection";
+import { Markdown } from "../components/Markdown";
 import { Modal } from "../components/Modal";
+import { ModelPicker } from "../components/ModelPicker";
+
+interface CodeSelection {
+  text: string;
+  from: number;
+  to: number;
+  lineFrom: number;
+  lineTo: number;
+}
+
+interface EditorReview {
+  requestId: string;
+  content: string;
+  running: boolean;
+  error: string | null;
+  file: string;
+  lineFrom: number;
+  lineTo: number;
+  code: string;
+}
+
+const SELECTION_REVIEW_SYSTEM =
+  "You are a senior engineer reviewing a code selection inside a larger file. Explain what the selected code does and how it fits in the file: where and why it is used, inputs, outputs and side effects, plus any bugs, edge cases or clear improvements. Be concrete, cite line numbers, and keep it concise. Use Markdown.";
 
 function languageExtension(language: string): Extension[] {
   switch (language) {
@@ -92,6 +124,17 @@ export function EditorPage() {
     const saved = Number(localStorage.getItem("kelmis.preview.width"));
     return Number.isFinite(saved) && saved >= 20 && saved <= 65 ? saved : 34;
   });
+  const [codeSelection, setCodeSelection] = useState<CodeSelection | null>(null);
+  const [review, setReview] = useState<EditorReview | null>(null);
+  const reviewRef = useRef<EditorReview | null>(null);
+  reviewRef.current = review;
+  const reviewBodyRef = useRef<HTMLDivElement>(null);
+  const [selection, setSelection] = useModelSelection(
+    app.providers,
+    app.defaultProvider,
+    app.defaultModel,
+    "kelmis.editor.model",
+  );
   const layoutRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -101,6 +144,52 @@ export function EditorPage() {
       // storage unavailable
     }
   }, [previewWidth]);
+
+  useEffect(() => {
+    const unlisteners: Array<() => void> = [];
+    let dead = false;
+    const keep = (off: () => void) => (dead ? off() : void unlisteners.push(off));
+    (async () => {
+      keep(
+        await listen<AiDelta>("ai-delta", (ev) => {
+          if (ev.payload.channel !== "editor") return;
+          const cur = reviewRef.current;
+          if (!cur || cur.requestId !== ev.payload.request_id) return;
+          const next = { ...cur, content: cur.content + ev.payload.delta };
+          reviewRef.current = next;
+          setReview(next);
+        }),
+      );
+      keep(
+        await listen<AiDone>("ai-done", (ev) => {
+          if (ev.payload.channel !== "editor") return;
+          const cur = reviewRef.current;
+          if (!cur || cur.requestId !== ev.payload.request_id) return;
+          const next = { ...cur, running: false, content: ev.payload.content };
+          reviewRef.current = next;
+          setReview(next);
+        }),
+      );
+      keep(
+        await listen<AiError>("ai-error", (ev) => {
+          if (ev.payload.channel !== "editor") return;
+          const cur = reviewRef.current;
+          if (!cur || cur.requestId !== ev.payload.request_id) return;
+          const next = { ...cur, running: false, error: ev.payload.error };
+          reviewRef.current = next;
+          setReview(next);
+        }),
+      );
+    })();
+    return () => {
+      unlisteners.forEach((u) => u());
+      dead = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (reviewBodyRef.current) reviewBodyRef.current.scrollTop = reviewBodyRef.current.scrollHeight;
+  }, [review?.content]);
 
   // Leaving the Editor page stops the local preview server instead of leaving it running in the background.
   useEffect(
@@ -146,6 +235,11 @@ export function EditorPage() {
       setError(null);
       try {
         const content = await api.readWorkspaceFile(projectId, relative);
+        const prevReview = reviewRef.current;
+        if (prevReview?.running) void api.stopGeneration(prevReview.requestId).catch(() => undefined);
+        reviewRef.current = null;
+        setReview(null);
+        setCodeSelection(null);
         setActiveFile(content);
         setEditorText(content.text);
         setDirty(false);
@@ -298,6 +392,73 @@ export function EditorPage() {
       // storage unavailable
     }
     if (!next && preview) void stopPreview();
+  };
+
+  const startReview = async () => {
+    const file = activeFile;
+    const sel = codeSelection;
+    if (!file || !sel) return;
+    if (!selection.providerId || !selection.model) {
+      app.toast("Choose a provider and model for AI review first.", "error");
+      return;
+    }
+    const requestId = newRequestId();
+    const initial: EditorReview = {
+      requestId,
+      content: "",
+      running: true,
+      error: null,
+      file: file.relative,
+      lineFrom: sel.lineFrom,
+      lineTo: sel.lineTo,
+      code: sel.text,
+    };
+    reviewRef.current = initial;
+    setReview(initial);
+    const contextStart = Math.max(0, sel.from - 6000);
+    const contextEnd = Math.min(file.text.length, sel.to + 6000);
+    const snippet = sel.text.slice(0, 30000);
+    const fence = "```";
+    const prompt = [
+      `File: ${file.relative} (${file.language})`,
+      `Selected lines ${sel.lineFrom}-${sel.lineTo}:\n${fence}${file.language}\n${snippet}\n${fence}`,
+      `Surrounding code from the same file:\n${fence}${file.language}\n${file.text.slice(contextStart, contextEnd)}\n${fence}`,
+      "Explain what this selected code does and how it fits in the file. Cover what it does, where and why it is used, inputs, outputs and side effects, and any bugs, edge cases or improvements.",
+    ].join("\n\n");
+    try {
+      await api.aiComplete({
+        request_id: requestId,
+        channel: "editor",
+        provider_id: selection.providerId,
+        model: selection.model,
+        system: SELECTION_REVIEW_SYSTEM,
+        prompt,
+      });
+    } catch (e) {
+      const cur = reviewRef.current;
+      if (cur && cur.requestId === requestId) {
+        const next = { ...cur, running: false, error: errorMessage(e) };
+        reviewRef.current = next;
+        setReview(next);
+      }
+    }
+  };
+
+  const closeReview = () => {
+    const cur = reviewRef.current;
+    if (cur?.running) void api.stopGeneration(cur.requestId).catch(() => undefined);
+    reviewRef.current = null;
+    setReview(null);
+  };
+
+  const stopReview = async () => {
+    const cur = reviewRef.current;
+    if (!cur) return;
+    try {
+      await api.stopGeneration(cur.requestId);
+    } catch (e) {
+      app.toast(errorMessage(e), "error");
+    }
   };
 
   const filteredFiles = useMemo(() => {
@@ -464,6 +625,29 @@ export function EditorPage() {
                 setEditorText(value);
                 setDirty(value !== activeRef.current?.text);
               }}
+              onUpdate={(vu) => {
+                const range = vu.state.selection.main;
+                if (range.empty) {
+                  setCodeSelection(null);
+                  return;
+                }
+                const text = vu.state.sliceDoc(range.from, range.to);
+                if (!text.trim()) {
+                  setCodeSelection(null);
+                  return;
+                }
+                setCodeSelection((prev) =>
+                  prev && prev.from === range.from && prev.to === range.to && prev.text === text
+                    ? prev
+                    : {
+                        text,
+                        from: range.from,
+                        to: range.to,
+                        lineFrom: vu.state.doc.lineAt(range.from).number,
+                        lineTo: vu.state.doc.lineAt(range.to).number,
+                      },
+                );
+              }}
             />
           ) : (
             <div className="empty-state">
@@ -473,6 +657,67 @@ export function EditorPage() {
             </div>
           )}
         </div>
+        {activeFile && codeSelection && (
+          <button
+            type="button"
+            className="selection-ai-btn"
+            onClick={() => void startReview()}
+            title="AI review of selected code"
+          >
+            <Sparkles size={13} /> AI review · L{codeSelection.lineFrom}–{codeSelection.lineTo}
+          </button>
+        )}
+        {review && (
+          <aside className="editor-review" aria-label="AI selection review">
+            <div className="editor-review-head">
+              <Sparkles size={14} style={{ color: "var(--accent-2)", flex: "0 0 auto" }} />
+              <div className="grow min0">
+                <strong>AI review</strong>
+                <div className="small muted truncate">
+                  {review.file} · lines {review.lineFrom}–{review.lineTo}
+                </div>
+              </div>
+              {review.running && <Loader2 size={13} className="spin" />}
+              <button type="button" className="btn ghost icon sm" onClick={closeReview} title="Close review" aria-label="Close review">
+                <X size={14} />
+              </button>
+            </div>
+            <div className="editor-review-body" ref={reviewBodyRef}>
+              <details className="editor-review-snippet">
+                <summary className="small muted">Selected code · L{review.lineFrom}–{review.lineTo}</summary>
+                <pre>{review.code}</pre>
+              </details>
+              {review.error ? (
+                <div className="banner error small">
+                  <span className="grow">{review.error}</span>
+                </div>
+              ) : review.content ? (
+                <div className="msg-content" style={{ background: "transparent", border: "none", padding: 0 }}>
+                  <Markdown>{review.content}</Markdown>
+                  {review.running && <span className="typing-cursor" />}
+                </div>
+              ) : review.running ? (
+                <div className="small muted">Reviewing selection…</div>
+              ) : null}
+            </div>
+            <div className="editor-review-foot">
+              <ModelPicker
+                providers={app.providers}
+                providerId={selection.providerId}
+                model={selection.model}
+                onChange={setSelection}
+                direction="up"
+                align="right"
+                disabled={review.running}
+              />
+              {review.running && (
+                <button type="button" className="btn danger sm" onClick={() => void stopReview()} title="Stop">
+                  <Square size={12} /> Stop
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
       </section>
 
       {previewOpen && (

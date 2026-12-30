@@ -7,6 +7,10 @@ import {
   GitPullRequest,
   History,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Search,
   Send,
@@ -72,6 +76,24 @@ export function GitPage() {
   const [ai, setAi] = useState<AiState | null>(null);
   const [question, setQuestion] = useState("");
   const [rightTab, setRightTab] = useState<"ai" | "github">("ai");
+  const [leftOpen, setLeftOpen] = useState(() => localStorage.getItem("kelmis.git.left") !== "0");
+  const [rightOpen, setRightOpen] = useState(() => localStorage.getItem("kelmis.git.right") !== "0");
+  const setLeft = (open: boolean) => {
+    setLeftOpen(open);
+    try {
+      localStorage.setItem("kelmis.git.left", open ? "1" : "0");
+    } catch {
+      // storage unavailable
+    }
+  };
+  const setRight = (open: boolean) => {
+    setRightOpen(open);
+    try {
+      localStorage.setItem("kelmis.git.right", open ? "1" : "0");
+    } catch {
+      // storage unavailable
+    }
+  };
   const [ghStatus, setGhStatus] = useState<{ state: string; prs: number } | null>(null);
   const [selection, setSelection] = useModelSelection(
     app.providers,
@@ -385,7 +407,21 @@ export function GitPage() {
 
   return (
     <div className="page no-pad" style={{ padding: "16px 18px" }}>
-      <div className="git-layout">
+      <div className={`git-layout ${leftOpen ? "" : "left-collapsed"} ${rightOpen ? "" : "right-collapsed"}`}>
+        {!leftOpen ? (
+          <aside className="git-col git-rail">
+            <button
+              type="button"
+              className="git-rail-btn"
+              onClick={() => setLeft(true)}
+              title="Show history"
+              aria-label="Show history"
+            >
+              <PanelLeftOpen size={15} />
+              <span>History</span>
+            </button>
+          </aside>
+        ) : (
         <div className="git-col">
           <div className="git-col-head">
             <History size={15} style={{ color: "var(--accent-2)" }} />
@@ -393,6 +429,15 @@ export function GitPage() {
             {info?.is_repo && <span className="badge cyan">{info.branch || "detached"}</span>}
             <button type="button" className="btn ghost icon sm" onClick={() => void loadAll(true)} title="Refresh">
               <RefreshCw size={14} className={loading ? "spin" : ""} />
+            </button>
+            <button
+              type="button"
+              className="btn ghost icon sm"
+              onClick={() => setLeft(false)}
+              title="Collapse history"
+              aria-label="Collapse history"
+            >
+              <PanelLeftClose size={14} />
             </button>
           </div>
           {info?.is_repo && (
@@ -452,6 +497,7 @@ export function GitPage() {
             )}
           </div>
         </div>
+        )}
 
         <div className="git-col">
           <div className="git-col-head">
@@ -591,6 +637,20 @@ export function GitPage() {
           </div>
         </div>
 
+        {!rightOpen ? (
+          <aside className="git-col git-rail">
+            <button
+              type="button"
+              className="git-rail-btn"
+              onClick={() => setRight(true)}
+              title="Show AI review"
+              aria-label="Show AI review"
+            >
+              <PanelRightOpen size={15} />
+              <span>AI review</span>
+            </button>
+          </aside>
+        ) : (
         <div className="git-col">
           <div className="git-col-head git-right-head">
             <button
@@ -613,6 +673,15 @@ export function GitPage() {
             </button>
             <span className="grow" />
             {rightTab === "ai" && ai?.running && <Loader2 size={14} className="spin" style={{ color: "var(--accent-2)" }} />}
+            <button
+              type="button"
+              className="btn ghost icon sm"
+              onClick={() => setRight(false)}
+              title="Collapse AI review"
+              aria-label="Collapse AI review"
+            >
+              <PanelRightClose size={14} />
+            </button>
           </div>
           {rightTab === "ai" ? (
             <div className="ai-panel">
@@ -720,6 +789,7 @@ export function GitPage() {
             <GithubPanel projectId={app.activeProject.id} onOverview={handleGithubOverview} />
           )}
         </div>
+        )}
       </div>
     </div>
   );

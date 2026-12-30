@@ -456,33 +456,35 @@ export function McpPage() {
               </button>
             </div>
           )}
-          <div className="mcp-grid">
+          <div className="catalog-list">
           {filteredCurated.map((c) => {
             const installed = installedById.get(c.id);
             const busy = busyId === c.id;
             return (
-              <div className="mcp-card" key={c.id}>
-                <div className="row">
-                  <h3 className="grow">{c.name}</h3>
-                  <span className="badge purple">{c.category}</span>
-                </div>
-                <div className="row wrap">
-                  <span className="badge">{c.publisher}</span>
-                  <span className={`badge ${c.auth === "required" ? "yellow" : c.auth === "optional" ? "cyan" : "green"}`}>
-                    {authLabel(c.auth)}
-                  </span>
-                  {installed && (
-                    <span className={`badge ${installed.server.status === "connected" ? "green" : installed.server.status.startsWith("error") ? "red" : "yellow"}`}>
-                      {installed.server.status === "connected" ? "Installed" : installed.server.status.startsWith("error") ? "Installed · error" : "Installed"}
+              <div className="catalog-row" key={c.id}>
+                <div className="catalog-main">
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <h3>{c.name}</h3>
+                    <span className="badge purple">{c.category}</span>
+                    {installed && (
+                      <span className={`badge ${installed.server.status === "connected" ? "green" : installed.server.status.startsWith("error") ? "red" : "yellow"}`}>
+                        {installed.server.status === "connected" ? "Installed" : installed.server.status.startsWith("error") ? "Installed · error" : "Installed"}
+                      </span>
+                    )}
+                  </div>
+                  <p className="catalog-desc">{c.description}</p>
+                  <div className="catalog-meta">
+                    <span className="small muted">{c.publisher}</span>
+                    <span className={`badge ${c.auth === "required" ? "yellow" : c.auth === "optional" ? "cyan" : "green"}`}>
+                      {authLabel(c.auth)}
                     </span>
-                  )}
+                    <span className="small muted mono truncate" style={{ maxWidth: 360 }} title={c.url}>{c.url}</span>
+                  </div>
                 </div>
-                <p>{c.description}</p>
-                <div className="small muted mono truncate" title={c.url}>{c.url}</div>
-                <div className="mcp-foot">
+                <div className="catalog-actions">
                   {installed ? (
                     <>
-                      <button type="button" className="btn sm grow" onClick={() => setTab("installed")}>
+                      <button type="button" className="btn sm" onClick={() => setTab("installed")}>
                         Manage
                       </button>
                       <button
@@ -497,7 +499,7 @@ export function McpPage() {
                   ) : (
                     <button
                       type="button"
-                      className="btn primary sm grow"
+                      className="btn primary sm"
                       disabled={busy}
                       onClick={() => openInstall(c)}
                     >
