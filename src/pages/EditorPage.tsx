@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import CodeMirror from "@uiw/react-codemirror";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { cleanLightTheme } from "../lib/editorTheme";
 import type { Extension } from "@codemirror/state";
 import { javascript } from "@codemirror/lang-javascript";
 import { python } from "@codemirror/lang-python";
@@ -619,7 +619,7 @@ export function EditorPage() {
             <CodeMirror
               value={editorText}
               height="100%"
-              theme={oneDark}
+              theme={cleanLightTheme}
               extensions={extensions}
               onChange={(value) => {
                 setEditorText(value);

@@ -1,8 +1,18 @@
 # Kelmis
 
+[![Status: under active development](https://img.shields.io/badge/status-under%20active%20development-orange)](#project-status)
+[![Built with Tauri 2](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
+[![Rust + React + TypeScript](https://img.shields.io/badge/Rust%20%2B%20React%20%2B%20TypeScript-18181b)](#tech-stack)
+
 Kelmis is a native Linux developer workspace that brings multi-model chat, coding agents, git review, an editor with live preview, an MCP marketplace, an Obsidian-style memory graph and a mini music player into one desktop app.
 
-Built with **Rust + Tauri 2 + React 19 + TypeScript + SQLite**.
+Built with **Rust + Tauri 2 + React 19 + TypeScript + SQLite**, with a clean light interface (white canvas, hairline borders, ink typography, one blue accent).
+
+## Project status
+
+> **🚧 Under active development**
+>
+> Kelmis is an early-stage project under active development. Features, data schemas, internal APIs and the UI may change without notice. Expect rough edges, incomplete flows and breaking changes between commits. Back up anything important before pointing Kelmis at a workspace — Time Machine snapshots are local convenience only, not a backup tool.
 
 ## Features
 
@@ -16,11 +26,22 @@ Built with **Rust + Tauri 2 + React 19 + TypeScript + SQLite**.
 - **Diagnostics** — environment checks with fix guidance for runtimes, Git, shell, keyring, workspace and music backend.
 - **Audit & Activity** — audit log, approval history, event replay and permission grants.
 - **Git** — browse commit history and uncommitted changes, inspect diffs, select a file or hunk as context, and ask the model to review, explain or answer questions about the change in a side panel.
-- **Editor & Preview** — file tree, CodeMirror 6 editor with language detection, encoding/EOL preservation, Ctrl+S save, create/delete files, and a local live-preview server bound to `127.0.0.1` with path-traversal confinement.
+- **Editor & Preview** — file tree, CodeMirror 6 editor with language detection, a light syntax theme, encoding/EOL preservation, Ctrl+S save, create/delete files, and a local live-preview server bound to `127.0.0.1` with path-traversal confinement. Selected code can be sent to the model for an inline review.
 - **MCP** — curated marketplace of remote Streamable HTTP MCP servers plus custom HTTP and local STDIO servers. Per-tool permissions, approval-gated calls, full local MCP audit log, token/env storage in the system keyring and one-click export to OpenCode's config.
 - **Memory** — persistent manual memories with categories, project tags, pinning and search, an interactive force-directed graph of notes/categories/projects/wiki-links, and Obsidian vault export/import.
 - **Music** — a small one-tap player (also available from the top bar on every page) backed by `mpv` or `ffplay`, with playlist persistence and automatic next-track.
 - **Settings** — provider management, API keys, model fetching and default model selection.
+
+## Tech stack
+
+| Layer | Stack |
+| --- | --- |
+| Desktop shell | Tauri 2 (Rust) |
+| Frontend | React 19, TypeScript, Vite |
+| Editor | CodeMirror 6 with a custom light theme |
+| Terminal & agents | xterm.js, `opencode` / `claude` / `codex` CLIs |
+| Storage | SQLite (local), Linux Secret Service for secrets |
+| Fonts | Inter Variable, Reddit Mono (bundled locally, no external font requests) |
 
 ## Security model
 
@@ -58,3 +79,7 @@ Build outputs:
 - Rust (stable), Node 24+, pnpm
 - Tauri 2 Linux dependencies: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `libdbus-1-dev`, `libssl-dev`, `librsvg2-dev`
 - Optional: `mpv` or `ffmpeg` (`ffplay`) for music playback; `opencode`, `claude` and/or `codex` CLIs for agent runs
+
+## Contributing
+
+Kelmis is in active development and not yet accepting external pull requests. Issues and feedback are welcome — please include your distro, Kelmis version/commit and steps to reproduce.

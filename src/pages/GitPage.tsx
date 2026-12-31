@@ -406,7 +406,7 @@ export function GitPage() {
   };
 
   return (
-    <div className="page no-pad" style={{ padding: "16px 18px" }}>
+    <div className="page no-pad git-page">
       <div className={`git-layout ${leftOpen ? "" : "left-collapsed"} ${rightOpen ? "" : "right-collapsed"}`}>
         {!leftOpen ? (
           <aside className="git-col git-rail">

@@ -91,10 +91,10 @@ function layoutGraph(graph: MemoryGraph): Map<string, Pos> {
 }
 
 const KIND_COLOR: Record<string, string> = {
-  note: "#bec7d7",
-  category: "#8f9196",
-  project: "#34d399",
-  tag: "#fbbf24",
+  note: "#2563eb",
+  category: "#7c3aed",
+  project: "#16a34a",
+  tag: "#d97706",
 };
 
 function nodeRadius(node: MemoryGraphNode): number {
@@ -201,7 +201,7 @@ export function MemoryGraphView({ graph, selectedFactId, onSelect }: Props) {
                 y1={a.y}
                 x2={b.x}
                 y2={b.y}
-                stroke={highlighted ? "rgba(34,211,238,0.75)" : "rgba(255,255,255,0.11)"}
+                stroke={highlighted ? "rgba(37, 99, 235, 0.55)" : "rgba(24, 24, 27, 0.14)"}
                 strokeWidth={highlighted ? 1.8 : 1}
                 strokeDasharray={e.label === "links" ? "5 4" : undefined}
               />
@@ -227,20 +227,20 @@ export function MemoryGraphView({ graph, selectedFactId, onSelect }: Props) {
                 }}
               >
                 {isSelected && (
-                  <circle r={r + 6} fill="none" stroke="rgba(34,211,238,0.7)" strokeWidth={2} />
+                  <circle r={r + 6} fill="none" stroke="rgba(37, 99, 235, 0.35)" strokeWidth={2} />
                 )}
                 <circle
                   r={r + (isActive ? 2 : 0)}
-                  fill={KIND_COLOR[node.kind] ?? "#8b93a7"}
+                  fill={KIND_COLOR[node.kind] ?? "#71717a"}
                   fillOpacity={node.kind === "note" ? 1 : 0.85}
-                  stroke="rgba(11,13,20,0.9)"
+                  stroke="#ffffff"
                   strokeWidth={1.5}
                 />
                 <text
                   y={r + 13}
                   textAnchor="middle"
                   fontSize={node.kind === "note" ? 11 : 10}
-                  fill={isActive ? "#ffffff" : "#b6bdd0"}
+                  fill={isActive ? "#18181b" : "#52525b"}
                   style={{ pointerEvents: "none", userSelect: "none" }}
                 >
                   {node.label.length > 28 ? `${node.label.slice(0, 27)}…` : node.label}

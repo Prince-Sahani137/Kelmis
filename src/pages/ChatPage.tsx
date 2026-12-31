@@ -350,17 +350,17 @@ export function ChatPage() {
       <section className="chat-main">
         <div className="chat-messages">
           {!activeId && messages.length === 0 && (
-            <div className="empty-state" style={{ margin: "auto" }}>
-              <div className="brand-mark" style={{ width: 52, height: 52, fontSize: 24, borderRadius: 15 }}>N</div>
-              <h3>How can I help you build today?</h3>
+            <div className="empty-state chat-home" style={{ margin: "auto" }}>
+              <img className="brand-mark chat-home-mark" src="/logo.svg" alt="" />
+              <h3>What can I help you build?</h3>
               <p>
-                Chat with any configured model. Switch provider or model at any time — even in the middle of a
-                conversation. Pinned memories are shared with the model as context.
+                Chat with any configured model. Switch provider or model at any time — even mid-conversation.
+                Pinned memories are shared as context.
               </p>
-              <div className="row wrap" style={{ justifyContent: "center", marginTop: 8 }}>
+              <div className="chat-suggestions">
                 {SUGGESTIONS.map((s) => (
-                  <button key={s} type="button" className="btn sm" onClick={() => { setInput(s); textareaRef.current?.focus(); }}>
-                    {s}
+                  <button key={s} type="button" className="chat-suggestion" onClick={() => { setInput(s); textareaRef.current?.focus(); }}>
+                    <span>{s}</span>
                   </button>
                 ))}
               </div>
@@ -375,7 +375,7 @@ export function ChatPage() {
             const isUser = m.role === "user";
             return (
               <div key={m.id} className={`msg ${isUser ? "user" : "assistant"}`}>
-                <div className="msg-avatar">{isUser ? <User size={15} /> : "N"}</div>
+                <div className="msg-avatar">{isUser ? <User size={15} /> : "K"}</div>
                 <div className="msg-body">
                   <div className="msg-meta">
                     <strong>{isUser ? "You" : "Kelmis"}</strong>
@@ -397,7 +397,7 @@ export function ChatPage() {
 
           {activeStreaming && (
             <div className="msg assistant">
-              <div className="msg-avatar">N</div>
+              <div className="msg-avatar">K</div>
               <div className="msg-body">
                 <div className="msg-meta">
                   <strong>Kelmis</strong>

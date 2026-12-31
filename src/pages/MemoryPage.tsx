@@ -186,7 +186,7 @@ export function MemoryPage() {
   };
 
   return (
-    <div className="page no-pad" style={{ padding: "18px 20px" }}>
+    <div className="page no-pad memory-page">
       <div className="memory-layout">
         <div className="memory-left">
           <div className="card" style={{ display: "flex", flexDirection: "column", gap: 9 }}>

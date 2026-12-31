@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { SquareTerminal } from "lucide-react";
 import { errorMessage } from "../lib/api";
 import { useApp } from "../lib/ctx";
 
@@ -89,10 +90,17 @@ export function TerminalPage() {
           <button key={label} type="button" className="btn sm" onClick={() => open(command)}>+ {label}</button>
         ))}
       </div>
-      {panes.length === 0 && <p className="muted">No panes yet. Open a few and run your agents side by side.</p>}
-      <div className="panes">
-        {panes.map((p) => <Pane key={p.id} id={p.id} onClose={() => invoke("terminal_close", { id: p.id }).then(load).catch(fail)} />)}
-      </div>
+      {panes.length === 0 ? (
+        <div className="empty-state terminal-empty">
+          <SquareTerminal size={30} />
+          <h3>No terminal panes yet</h3>
+          <p>Open a shell or launch an agent above. Panes keep running in the background even when you leave this page.</p>
+        </div>
+      ) : (
+        <div className="panes">
+          {panes.map((p) => <Pane key={p.id} id={p.id} onClose={() => invoke("terminal_close", { id: p.id }).then(load).catch(fail)} />)}
+        </div>
+      )}
     </div>
   );
 }

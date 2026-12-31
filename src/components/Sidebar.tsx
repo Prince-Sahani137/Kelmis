@@ -54,8 +54,7 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
       <div className="brand">
         <img className="brand-mark" src="/logo.svg" alt="" />
         <div>
-          <div className="brand-name">KELMIS</div>
-          <div className="brand-sub">dev studio</div>
+          <div className="brand-name">Kelmis</div>
         </div>
       </div>
 
